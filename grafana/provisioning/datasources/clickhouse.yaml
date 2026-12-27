@@ -1,0 +1,20 @@
+# The one data source of Grafana: ClickHouse, as the read-only user of
+# migrations/clickhouse/0002_users.sql. That user can read facts and no content. The chart sets the variables.
+apiVersion: 1
+datasources:
+  - name: ClickHouse
+    uid: odin-clickhouse
+    type: grafana-clickhouse-datasource
+    access: proxy
+    isDefault: true
+    editable: false
+    jsonData:
+      host: $ODIN_CLICKHOUSE_HOST
+      port: $ODIN_CLICKHOUSE_PORT
+      protocol: native
+      secure: $ODIN_CLICKHOUSE_SECURE
+      username: $ODIN_CLICKHOUSE_USER
+      # Seconds. The plugin's driver sends five more as the store's time limit, which the user bounds at 90.
+      queryTimeout: "30"
+    secureJsonData:
+      password: $ODIN_CLICKHOUSE_PASSWORD

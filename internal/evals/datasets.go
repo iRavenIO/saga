@@ -1,0 +1,611 @@
+package evals
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/iRavenIO/odin/pkg/credential"
+	"github.com/iRavenIO/odin/pkg/errs"
+	"github.com/iRavenIO/odin/pkg/httpx"
+	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/saga/internal/chq"
+	"github.com/iRavenIO/saga/internal/domain"
+	"github.com/iRavenIO/saga/internal/store"
+)
+
+const (
+	mostItems     = 1000
+	mostItemBytes = 8 << 20
+	mostSpans     = 10_000
+	someSpans     = 1000
+	itemPage      = 100
+)
+
+type dataset struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Version     int64  `json:"version"`
+	Items       int64  `json:"items"`
+	EditVersion int64  `json:"edit_version"`
+}
+
+func showDataset(d store.Dataset) dataset {
+	return dataset{d.ID, d.Name, d.Description, d.ItemVersion, d.Items, d.Version}
+}
+
+type datasetItem struct {
+	ID        string          `json:"id"`
+	Version   uint32          `json:"version"`
+	Input     json.RawMessage `json:"input"`
+	Expected  json.RawMessage `json:"expected"`
+	Meta      json.RawMessage `json:"meta"`
+	FromTrace string          `json:"from_trace"`
+	FromSpan  string          `json:"from_span"`
+	AddedAt   time.Time       `json:"added_at"`
+}
+
+// shown is a side of an item in an answer: an object or a list as it is, and everything else as a text.
+func shown(text string) json.RawMessage {
+	if at := strings.TrimLeft(text, " \t\r\n"); at != "" && (at[0] == '{' || at[0] == '[') && json.Valid([]byte(text)) {
+		return json.RawMessage(text)
+	}
+	b, _ := json.Marshal(text)
+	return b
+}
+
+// kept is a side of an item as it is stored: the JSON of an object or a list, or the text itself.
+func kept(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", true
+	}
+	if raw[0] == '{' || raw[0] == '[' {
+		var out bytes.Buffer
+		err := json.Compact(&out, raw)
+		return out.String(), err == nil
+	}
+	var text string
+	return text, json.Unmarshal(raw, &text) == nil
+}
+
+func showDatasetItem(i chq.Item) datasetItem {
+	return datasetItem{i.ID, i.Version, shown(i.Input), shown(i.Expected), json.RawMessage(i.Meta), i.FromTrace, i.FromSpan, i.AddedAt}
+}
+
+func datasetFault(err error) error { return fault(err, "datasets") }
+
+func (h *Handlers) ofPath(r *http.Request) (store.Dataset, error) {
+	id, err := pathID(r, "id", "dts")
+	if err != nil {
+		return store.Dataset{}, err
+	}
+	d, err := h.Datasets.Get(r.Context(), id)
+	return d, datasetFault(err)
+}
+
+func (h *Handlers) listDatasets(w http.ResponseWriter, r *http.Request) error {
+	list, err := h.Datasets.List(r.Context())
+	if err != nil {
+		return datasetFault(err)
+	}
+	out := make([]dataset, len(list))
+	for i, d := range list {
+		out[i] = showDataset(d)
+	}
+	return onePage(w, "datasets", out)
+}
+
+func (h *Handlers) getDataset(w http.ResponseWriter, r *http.Request) error {
+	d, err := h.ofPath(r)
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, showDataset(d))
+}
+
+func checkDataset(name, description string) error {
+	if !okName(name, mostName) {
+		return httpx.Invalid("name")
+	}
+	if utf8.RuneCountInString(description) > mostDescription {
+		return httpx.Invalid("description")
+	}
+	return nil
+}
+
+func (h *Handlers) createDataset(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	if err := checkDataset(in.Name, in.Description); err != nil {
+		return err
+	}
+	d, err := h.Datasets.Create(r.Context(), in.Name, in.Description)
+	if err != nil {
+		return datasetFault(err)
+	}
+	return httpx.JSON(w, http.StatusCreated, showDataset(d))
+}
+
+func (h *Handlers) changeDataset(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r, "id", "dts")
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Version     *int64  `json:"version"`
+		Name        *string `json:"name"`
+		Description *string `json:"description"`
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	if in.Version == nil {
+		return httpx.Invalid("version")
+	}
+	d, err := h.Datasets.Change(r.Context(), id, *in.Version, func(d *store.Dataset) error {
+		set(&d.Name, in.Name)
+		set(&d.Description, in.Description)
+		return checkDataset(d.Name, d.Description)
+	})
+	if err != nil {
+		return datasetFault(err)
+	}
+	return httpx.JSON(w, http.StatusOK, showDataset(d))
+}
+
+func (h *Handlers) deleteDataset(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r, "id", "dts")
+	if err != nil {
+		return err
+	}
+	// Without the trace store the items would stay for ever with nothing that names them.
+	spans, err := h.Write(r.Context())
+	if err != nil {
+		return traceFault(r.Context(), err)
+	}
+	if err := h.Datasets.Delete(r.Context(), id); err != nil {
+		return datasetFault(err)
+	}
+	if err := spans.DropDataset(r.Context(), h.Tenant, id); err != nil {
+		return traceFault(r.Context(), err)
+	}
+	return httpx.NoContent(w)
+}
+
+// versionOf reads the parameter version, which is the present version when it is not there.
+func versionOf(r *http.Request, d store.Dataset) (int64, error) {
+	s := r.URL.Query().Get("version")
+	if s == "" {
+		return d.ItemVersion, nil
+	}
+	n, err := strconv.ParseInt(s, 10, 32)
+	if err != nil || n < 0 || n > d.ItemVersion {
+		return 0, httpx.Invalid("version")
+	}
+	return n, nil
+}
+
+func (h *Handlers) listItems(w http.ResponseWriter, r *http.Request) error {
+	d, err := h.ofPath(r)
+	if err != nil {
+		return err
+	}
+	page, err := httpx.ReadPage(r)
+	if err != nil {
+		return err
+	}
+	version, err := versionOf(r, d)
+	if err != nil {
+		return err
+	}
+	after, err := itemCursor(page.Cursor)
+	if err != nil {
+		return err
+	}
+	items, more, err := h.Traces.Items(r.Context(), d.ID, version, after, page.Limit)
+	if err != nil {
+		return err
+	}
+	out := make([]datasetItem, len(items))
+	for i, v := range items {
+		out[i] = showDatasetItem(v)
+	}
+	h.Record.Open(r.Context(), credential.From(r.Context()), from(items)...)
+	w.Header().Set("Cache-Control", "private, no-store")
+	return httpx.JSON(w, http.StatusOK, map[string]any{"items": out, "version": version, "next_cursor": cursorAfter(more, func() string { return items[len(items)-1].ID })})
+}
+
+// itemCursor is the item after which a page begins.
+func itemCursor(s string) (string, error) {
+	var after string
+	if s == "" {
+		return "", nil
+	}
+	if err := httpx.DecodeCursor(s, &after); err != nil {
+		return "", err
+	}
+	if len(after) > 64 {
+		return "", httpx.Invalid("cursor")
+	}
+	return after, nil
+}
+
+func cursorAfter(more bool, last func() string) *string {
+	if !more {
+		return nil
+	}
+	c := httpx.EncodeCursor(last())
+	return &c
+}
+
+// counted writes how many items the dataset has now, and gives how many came with this version.
+func (h *Handlers) counted(ctx context.Context, id string, version int64) (int64, error) {
+	all, came, err := h.Traces.CountItems(ctx, id, version)
+	if err != nil {
+		return 0, err
+	}
+	return came, datasetFault(h.Datasets.Counted(ctx, id, version, all))
+}
+
+func (h *Handlers) addItems(w http.ResponseWriter, r *http.Request) error {
+	d, err := h.ofPath(r)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Items []struct {
+			Input    json.RawMessage `json:"input"`
+			Expected json.RawMessage `json:"expected"`
+			Meta     json.RawMessage `json:"meta"`
+		} `json:"items"`
+	}
+	if err := httpx.Decode(r, &in, mostItemBytes); err != nil {
+		return err
+	}
+	if len(in.Items) == 0 || len(in.Items) > mostItems {
+		return httpx.Invalid("items")
+	}
+	items, added, now := make([]chq.Item, len(in.Items)), make([]string, len(in.Items)), h.Clock.Now().UTC()
+	for i, v := range in.Items {
+		wrong := func(field string) error {
+			return errs.New("invalid_request", map[string]any{"index": i, "field": field})
+		}
+		item := chq.Item{ID: ids.New("dsi"), Meta: "{}", AddedAt: now}
+		var ok bool
+		if item.Input, ok = kept(v.Input); !ok || item.Input == "" {
+			return wrong("input")
+		}
+		if item.Expected, ok = kept(v.Expected); !ok {
+			return wrong("expected")
+		}
+		if len(v.Meta) > 0 && string(v.Meta) != "null" {
+			if v.Meta[0] != '{' {
+				return wrong("meta")
+			}
+			item.Meta = string(v.Meta)
+		}
+		items[i], added[i] = item, item.ID
+	}
+	spans, err := h.Write(r.Context())
+	if err != nil {
+		return traceFault(r.Context(), err)
+	}
+	version, err := h.Datasets.NextVersion(r.Context(), d.ID)
+	if err != nil {
+		return datasetFault(err)
+	}
+	if err := spans.AddItems(r.Context(), h.Tenant, d.ID, version, items); err != nil {
+		return traceFault(r.Context(), err)
+	}
+	if _, err := h.counted(r.Context(), d.ID, version); err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusCreated, map[string]any{"ids": added, "version": version})
+}
+
+func (h *Handlers) removeItem(w http.ResponseWriter, r *http.Request) error {
+	d, err := h.ofPath(r)
+	if err != nil {
+		return err
+	}
+	item, err := pathID(r, "item", "dsi")
+	if err != nil {
+		return err
+	}
+	there, err := h.Traces.HasItem(r.Context(), d.ID, item)
+	if err != nil {
+		return err
+	}
+	if !there {
+		return errs.New("not_found")
+	}
+	spans, err := h.Write(r.Context())
+	if err != nil {
+		return traceFault(r.Context(), err)
+	}
+	version, err := h.Datasets.NextVersion(r.Context(), d.ID)
+	if err != nil {
+		return datasetFault(err)
+	}
+	if err := spans.RemoveItem(r.Context(), h.Tenant, d.ID, item, version, h.Clock.Now()); err != nil {
+		return traceFault(r.Context(), err)
+	}
+	if _, err := h.counted(r.Context(), d.ID, version); err != nil {
+		return err
+	}
+	return httpx.NoContent(w)
+}
+
+// addSpans makes items of the calls that pass a filter. The route has asked for saga.evals.write. The items show the
+// content of these calls, so whoever makes them needs what reading one trace with its content needs.
+func (h *Handlers) addSpans(w http.ResponseWriter, r *http.Request) error {
+	if err := also(r, readTraces); err != nil {
+		return err
+	}
+	if err := also(r, readContent); err != nil {
+		return err
+	}
+	d, err := h.ofPath(r)
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Filter json.RawMessage `json:"filter"`
+		Limit  *int            `json:"limit"`
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	limit := someSpans
+	set(&limit, in.Limit)
+	if limit < 1 || limit > mostSpans {
+		return httpx.Invalid("limit")
+	}
+	var f domain.Filter
+	body := json.NewDecoder(bytes.NewReader(in.Filter))
+	body.DisallowUnknownFields()
+	if len(in.Filter) == 0 || len(in.Filter) > mostFilter || body.Decode(&f) != nil || f.Check() != "" || f.Q != "" {
+		return httpx.Invalid("filter")
+	}
+	now := h.Clock.Now()
+	if f.To.IsZero() {
+		f.To = now.Add(time.Millisecond)
+	}
+	if f.From.IsZero() {
+		f.From = f.To.Add(-24 * time.Hour)
+	}
+	if !f.From.Before(f.To) {
+		return httpx.Invalid("filter")
+	}
+	if !h.Kept() {
+		return errs.New("content_not_kept")
+	}
+	spans, err := h.Write(r.Context())
+	if err != nil {
+		return traceFault(r.Context(), err)
+	}
+	version, err := h.Datasets.NextVersion(r.Context(), d.ID)
+	if err != nil {
+		return datasetFault(err)
+	}
+	if err := spans.AddSpans(r.Context(), h.Tenant, d.ID, version, f, limit, now); err != nil {
+		return traceFault(r.Context(), err)
+	}
+	added, err := h.counted(r.Context(), d.ID, version)
+	if err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusCreated, map[string]any{"added": added, "version": version})
+}
+
+// eachItem gives every item of a version in the order of the ids, and holds a page of them at a time.
+func (h *Handlers) eachItem(ctx context.Context, id string, version int64, each func(chq.Item) error) error {
+	for after, more := "", true; more; {
+		var items []chq.Item
+		var err error
+		if items, more, err = h.Traces.Items(ctx, id, version, after, itemPage); err != nil {
+			return err
+		}
+		for _, v := range items {
+			if err := each(v); err != nil {
+				return err
+			}
+			after = v.ID
+		}
+		more = more && len(items) > 0
+	}
+	return nil
+}
+
+// exportItems gives the items as a file. Content leaves in bulk here, as with the export of traces: the route has asked for
+// saga.export, and nothing leaves that is not published first.
+func (h *Handlers) exportItems(w http.ResponseWriter, r *http.Request) error {
+	if err := also(r, readContent); err != nil {
+		return err
+	}
+	d, err := h.ofPath(r)
+	if err != nil {
+		return err
+	}
+	version, err := versionOf(r, d)
+	if err != nil {
+		return err
+	}
+	items, _, err := h.Traces.CountItems(r.Context(), d.ID, version)
+	if err != nil {
+		return err
+	}
+	line, format := plainLine, "jsonl"
+	switch r.URL.Query().Get("format") {
+	case "", "jsonl":
+	case "finetune":
+		line, format = trainingLine, "finetune"
+		// The number stands before the lines, so the items are read twice.
+		skipped := 0
+		err := h.eachItem(r.Context(), d.ID, version, func(i chq.Item) error {
+			if _, ok := line(i); !ok {
+				skipped++
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		items -= int64(skipped)
+		w.Header().Set("odin-skipped", strconv.Itoa(skipped))
+	default:
+		return httpx.Invalid("format")
+	}
+	if h.Events.Publish(r.Context(), exported, doer(r), map[string]any{"dataset": d.ID, "version": version, "format": format, "items": items}) != nil {
+		w.Header().Del("odin-skipped")
+		return errs.New("queue_unavailable")
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+d.ID+`.jsonl"`)
+	sent := false
+	// Only the ids of the traces are held, not the items.
+	var given []string
+	tell := func() {
+		h.Record.Open(r.Context(), credential.From(r.Context()), given...)
+		given = given[:0]
+	}
+	err = h.eachItem(r.Context(), d.ID, version, func(i chq.Item) error {
+		text, ok := line(i)
+		if !ok {
+			return nil
+		}
+		sent = true
+		for _, id := range from([]chq.Item{i}) {
+			if !slices.Contains(given, id) {
+				given = append(given, id)
+			}
+		}
+		if len(given) >= recordAtOnce {
+			tell()
+		}
+		_, err := w.Write(append(text, '\n'))
+		return err
+	})
+	tell()
+	if err != nil && !sent {
+		for _, name := range []string{"Content-Type", "Content-Disposition", "odin-skipped"} {
+			w.Header().Del(name)
+		}
+		return err
+	}
+	if err != nil {
+		// Part of the file is out. The connection is cut, so that nobody takes the part for the whole.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Unix(1, 0))
+	} else {
+		w.WriteHeader(http.StatusOK)
+	}
+	return nil
+}
+
+// recordAtOnce is how many items of an export are recorded in one go.
+const recordAtOnce = 100
+
+// from gives the traces whose content these items show.
+func from(items []chq.Item) []string {
+	var out []string
+	for _, i := range items {
+		if i.FromTrace != "" && (i.Input != "" || i.Expected != "") && !slices.Contains(out, i.FromTrace) {
+			out = append(out, i.FromTrace)
+		}
+	}
+	return out
+}
+
+func plainLine(i chq.Item) ([]byte, bool) {
+	b, err := json.Marshal(struct {
+		Input    json.RawMessage `json:"input"`
+		Expected json.RawMessage `json:"expected"`
+		Meta     json.RawMessage `json:"meta"`
+	}{shown(i.Input), shown(i.Expected), json.RawMessage(i.Meta)})
+	return b, err == nil
+}
+
+// chatOf gives the messages of an input that is the body of a chat.
+func chatOf(input string) (body map[string]json.RawMessage, messages []json.RawMessage, ok bool) {
+	if json.Unmarshal([]byte(input), &body) != nil || json.Unmarshal(body["messages"], &messages) != nil || len(messages) == 0 {
+		return nil, nil, false
+	}
+	return body, messages, true
+}
+
+// trainingLine is an item in the form that providers take for training: the messages of its input, and what was expected
+// as the last answer.
+func trainingLine(i chq.Item) ([]byte, bool) {
+	_, messages, ok := chatOf(i.Input)
+	answer := answerOf(i.Expected)
+	if !ok || answer == "" {
+		return nil, false
+	}
+	last, err := json.Marshal(domain.Message{Role: "assistant", Content: answer})
+	if err != nil {
+		return nil, false
+	}
+	b, err := json.Marshal(map[string]any{"messages": append(messages, last)})
+	return b, err == nil
+}
+
+// answerOf is the text of an expected answer: that of the answer of a chat door, whose body a trace keeps, or the text
+// itself.
+func answerOf(expected string) string {
+	if text, err := replyText([]byte(expected)); err == nil {
+		return text
+	}
+	var blocks struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal([]byte(expected), &blocks) == nil && len(blocks.Content) > 0 {
+		var out strings.Builder
+		for _, b := range blocks.Content {
+			out.WriteString(b.Text)
+		}
+		return out.String()
+	}
+	return expected
+}
+
+var errNoReply = errors.New("evals: no answer")
+
+// replyText is the text of the answer of a chat.
+func replyText(body []byte) (string, error) {
+	var c struct {
+		Choices []struct {
+			Message struct {
+				Content   *string         `json:"content"`
+				ToolCalls json.RawMessage `json:"tool_calls"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(body, &c) != nil || len(c.Choices) == 0 {
+		return "", errNoReply
+	}
+	m := c.Choices[0].Message
+	if m.Content != nil && *m.Content != "" {
+		return *m.Content, nil
+	}
+	if len(m.ToolCalls) > 0 && string(m.ToolCalls) != "null" {
+		return string(m.ToolCalls), nil
+	}
+	return "", errNoReply
+}

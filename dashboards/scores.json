@@ -1,0 +1,133 @@
+{
+  "uid": "odin-scores",
+  "title": "Scores",
+  "tags": [
+    "odin"
+  ],
+  "schemaVersion": 39,
+  "editable": false,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "saga",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "odin-clickhouse"
+        },
+        "query": "SELECT database FROM system.tables WHERE name = 'span_facts'",
+        "definition": "SELECT database FROM system.tables WHERE name = 'span_facts'",
+        "refresh": 1,
+        "hide": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Scores over time",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "odin-clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data in this time range"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "odin-clickhouse"
+          },
+          "editorType": "sql",
+          "rawSql": "SELECT $__timeInterval(at) AS time, name AS series, avg(value_number) AS average FROM ${saga}.score FINAL WHERE removed = 0 AND $__timeFilter(at) AND value_text = '' AND name IN (SELECT name FROM ${saga}.score FINAL WHERE removed = 0 AND $__timeFilter(at) AND value_text = '' GROUP BY 1 ORDER BY count() DESC LIMIT 20) GROUP BY time, series ORDER BY time, series",
+          "queryType": "timeseries",
+          "format": 0
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Categories over time",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "odin-clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data in this time range"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "odin-clickhouse"
+          },
+          "editorType": "sql",
+          "rawSql": "SELECT $__timeInterval(at) AS time, concat(name, ' ', value_text) AS series, count() AS scores FROM ${saga}.score FINAL WHERE removed = 0 AND $__timeFilter(at) AND value_text != '' AND concat(name, ' ', value_text) IN (SELECT concat(name, ' ', value_text) FROM ${saga}.score FINAL WHERE removed = 0 AND $__timeFilter(at) AND value_text != '' GROUP BY 1 ORDER BY count() DESC LIMIT 20) GROUP BY time, series ORDER BY time, series",
+          "queryType": "timeseries",
+          "format": 0
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Scores in total",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "odin-clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data in this time range"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "odin-clickhouse"
+          },
+          "editorType": "sql",
+          "rawSql": "SELECT name AS series, count() AS scores, avgOrNullIf(value_number, value_text = '') AS average FROM ${saga}.score FINAL WHERE removed = 0 AND $__timeFilter(at) GROUP BY series ORDER BY scores DESC LIMIT 100",
+          "queryType": "table",
+          "format": 1
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,159 @@
+{
+  "uid": "odin-first-byte",
+  "title": "Time to first byte",
+  "tags": [
+    "odin"
+  ],
+  "schemaVersion": 39,
+  "editable": false,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "saga",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "odin-clickhouse"
+        },
+        "query": "SELECT database FROM system.tables WHERE name = 'span_facts'",
+        "definition": "SELECT database FROM system.tables WHERE name = 'span_facts'",
+        "refresh": 1,
+        "hide": 2
+      },
+      {
+        "name": "by",
+        "label": "By",
+        "type": "custom",
+        "query": "name,model,provider,user,group,key,tag",
+        "current": {
+          "text": "name",
+          "value": "name"
+        },
+        "options": [
+          {
+            "text": "name",
+            "value": "name",
+            "selected": true
+          },
+          {
+            "text": "model",
+            "value": "model",
+            "selected": false
+          },
+          {
+            "text": "provider",
+            "value": "provider",
+            "selected": false
+          },
+          {
+            "text": "user",
+            "value": "user",
+            "selected": false
+          },
+          {
+            "text": "group",
+            "value": "group",
+            "selected": false
+          },
+          {
+            "text": "key",
+            "value": "key",
+            "selected": false
+          },
+          {
+            "text": "tag",
+            "value": "tag",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "name": "tag",
+        "label": "Tag key",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "odin-clickhouse"
+        },
+        "query": "SELECT DISTINCT arrayJoin(mapKeys(tags)) FROM ${saga}.span_facts WHERE $__timeFilter(at) ORDER BY 1",
+        "definition": "SELECT DISTINCT arrayJoin(mapKeys(tags)) FROM ${saga}.span_facts WHERE $__timeFilter(at) ORDER BY 1",
+        "refresh": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Time to first byte over time",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "odin-clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data in this time range",
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "odin-clickhouse"
+          },
+          "editorType": "sql",
+          "rawSql": "SELECT $__timeInterval(at) AS time, label AS series, quantile(0.5)(first_ms) AS p50_ms, quantile(0.95)(first_ms) AS p95_ms FROM (SELECT *, arrayJoin(multiIf('${by}' = 'model', [toString(model)], '${by}' = 'provider', [toString(provider)], '${by}' = 'user', [user], '${by}' = 'group', if(empty(groups), [''], groups), '${by}' = 'key', [key], '${by}' = 'tag', [tags[${tag:sqlstring}]], [toString(name)])) AS label FROM ${saga}.span_facts WHERE kind = 'call' AND $__timeFilter(at) AND first_ms > 0) WHERE label IN (SELECT label FROM (SELECT *, arrayJoin(multiIf('${by}' = 'model', [toString(model)], '${by}' = 'provider', [toString(provider)], '${by}' = 'user', [user], '${by}' = 'group', if(empty(groups), [''], groups), '${by}' = 'key', [key], '${by}' = 'tag', [tags[${tag:sqlstring}]], [toString(name)])) AS label FROM ${saga}.span_facts WHERE kind = 'call' AND $__timeFilter(at) AND first_ms > 0) GROUP BY 1 ORDER BY quantile(0.95)(first_ms) DESC LIMIT 20) GROUP BY time, series ORDER BY time, series",
+          "queryType": "timeseries",
+          "format": 0
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Time to first byte in total",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "odin-clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data in this time range"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "odin-clickhouse"
+          },
+          "editorType": "sql",
+          "rawSql": "SELECT label AS series, quantile(0.5)(first_ms) AS p50_ms, quantile(0.95)(first_ms) AS p95_ms FROM (SELECT *, arrayJoin(multiIf('${by}' = 'model', [toString(model)], '${by}' = 'provider', [toString(provider)], '${by}' = 'user', [user], '${by}' = 'group', if(empty(groups), [''], groups), '${by}' = 'key', [key], '${by}' = 'tag', [tags[${tag:sqlstring}]], [toString(name)])) AS label FROM ${saga}.span_facts WHERE kind = 'call' AND $__timeFilter(at) AND first_ms > 0) GROUP BY series ORDER BY p95_ms DESC LIMIT 100",
+          "queryType": "table",
+          "format": 1
+        }
+      ]
+    }
+  ]
+}

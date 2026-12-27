@@ -1,0 +1,99 @@
+{
+  "uid": "odin-routes",
+  "title": "State of routes",
+  "tags": [
+    "odin"
+  ],
+  "schemaVersion": 39,
+  "editable": false,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "odin",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "odin-clickhouse"
+        },
+        "query": "SELECT database FROM system.tables WHERE name = 'event'",
+        "definition": "SELECT database FROM system.tables WHERE name = 'event'",
+        "refresh": 1,
+        "hide": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "State of routes",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "odin-clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No route was reported unhealthy"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "odin-clickhouse"
+          },
+          "editorType": "sql",
+          "rawSql": "SELECT substring(alert, length('huginn.route.unhealthy.') + 1) AS route, if(argMax(type, at) = 'odin.huginn.alert.raised', 'unhealthy', 'healthy') AS state, max(at) AS since FROM (SELECT at, type, JSONExtractString(data, 'key') AS alert FROM ${odin}.event FINAL WHERE type IN ('odin.huginn.alert.raised', 'odin.huginn.alert.cleared') AND startsWith(JSONExtractString(data, 'key'), 'huginn.route.unhealthy.') AND at <= $__toTime) GROUP BY route ORDER BY state DESC, route",
+          "queryType": "table",
+          "format": 1
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Changes over time",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "odin-clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No route was reported unhealthy"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "odin-clickhouse"
+          },
+          "editorType": "sql",
+          "rawSql": "SELECT $__timeInterval(at) AS time, substring(alert, length('huginn.route.unhealthy.') + 1) AS series, countIf(type = 'odin.huginn.alert.raised') AS became_unhealthy, countIf(type = 'odin.huginn.alert.cleared') AS became_healthy FROM (SELECT at, type, JSONExtractString(data, 'key') AS alert FROM ${odin}.event FINAL WHERE type IN ('odin.huginn.alert.raised', 'odin.huginn.alert.cleared') AND startsWith(JSONExtractString(data, 'key'), 'huginn.route.unhealthy.') AND $__timeFilter(at)) WHERE substring(alert, length('huginn.route.unhealthy.') + 1) IN (SELECT substring(alert, length('huginn.route.unhealthy.') + 1) FROM (SELECT at, type, JSONExtractString(data, 'key') AS alert FROM ${odin}.event FINAL WHERE type IN ('odin.huginn.alert.raised', 'odin.huginn.alert.cleared') AND startsWith(JSONExtractString(data, 'key'), 'huginn.route.unhealthy.') AND $__timeFilter(at)) GROUP BY 1 ORDER BY count() DESC LIMIT 20) GROUP BY time, series ORDER BY time, series",
+          "queryType": "timeseries",
+          "format": 0
+        }
+      ]
+    }
+  ]
+}

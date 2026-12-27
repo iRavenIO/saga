@@ -1,0 +1,10 @@
+# The dashboards of the folder dashboards/, which the chart mounts at this path.
+apiVersion: 1
+providers:
+  - name: odin
+    folder: Odin
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

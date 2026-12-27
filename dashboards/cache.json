@@ -1,0 +1,99 @@
+{
+  "uid": "odin-cache",
+  "title": "Cache hits",
+  "tags": [
+    "odin"
+  ],
+  "schemaVersion": 39,
+  "editable": false,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "saga",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "odin-clickhouse"
+        },
+        "query": "SELECT database FROM system.tables WHERE name = 'span_facts'",
+        "definition": "SELECT database FROM system.tables WHERE name = 'span_facts'",
+        "refresh": 1,
+        "hide": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Cache hits over time",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "odin-clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data in this time range"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "odin-clickhouse"
+          },
+          "editorType": "sql",
+          "rawSql": "SELECT $__timeInterval(at) AS time, 'calls' AS series, countIf(cached = 1) AS hits, countIf(cached = 1) / count() AS hit_rate FROM ${saga}.span_facts WHERE kind = 'call' AND $__timeFilter(at) GROUP BY time, series ORDER BY time, series",
+          "queryType": "timeseries",
+          "format": 0
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Cache hits by name",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "odin-clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data in this time range"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "odin-clickhouse"
+          },
+          "editorType": "sql",
+          "rawSql": "SELECT name AS series, countIf(cached = 1) AS hits, countIf(cached = 1) / count() AS hit_rate, count() AS calls FROM ${saga}.span_facts WHERE kind = 'call' AND $__timeFilter(at) GROUP BY series ORDER BY hits DESC LIMIT 100",
+          "queryType": "table",
+          "format": 1
+        }
+      ]
+    }
+  ]
+}

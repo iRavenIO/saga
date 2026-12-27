@@ -1,0 +1,99 @@
+{
+  "uid": "odin-guards",
+  "title": "Guards fired",
+  "tags": [
+    "odin"
+  ],
+  "schemaVersion": 39,
+  "editable": false,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "saga",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "odin-clickhouse"
+        },
+        "query": "SELECT database FROM system.tables WHERE name = 'span_facts'",
+        "definition": "SELECT database FROM system.tables WHERE name = 'span_facts'",
+        "refresh": 1,
+        "hide": 2
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Guards fired over time",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "odin-clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data in this time range"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "odin-clickhouse"
+          },
+          "editorType": "sql",
+          "rawSql": "SELECT $__timeInterval(at) AS time, concat(if(JSONExtractString(fired, 'name') != '', JSONExtractString(fired, 'name'), JSONExtractString(fired, 'guard')), ' ', if(JSONExtractString(fired, 'verdict') = 'error', 'error', JSONExtractString(fired, 'action'))) AS series, count() AS fired_count FROM (SELECT * FROM (SELECT at, arrayJoin(JSONExtractArrayRaw(guards)) AS fired FROM ${saga}.span_facts WHERE kind = 'call' AND $__timeFilter(at) AND JSONLength(guards) > 0) WHERE JSONExtractString(fired, 'verdict') != 'allow') WHERE concat(if(JSONExtractString(fired, 'name') != '', JSONExtractString(fired, 'name'), JSONExtractString(fired, 'guard')), ' ', if(JSONExtractString(fired, 'verdict') = 'error', 'error', JSONExtractString(fired, 'action'))) IN (SELECT concat(if(JSONExtractString(fired, 'name') != '', JSONExtractString(fired, 'name'), JSONExtractString(fired, 'guard')), ' ', if(JSONExtractString(fired, 'verdict') = 'error', 'error', JSONExtractString(fired, 'action'))) FROM (SELECT * FROM (SELECT at, arrayJoin(JSONExtractArrayRaw(guards)) AS fired FROM ${saga}.span_facts WHERE kind = 'call' AND $__timeFilter(at) AND JSONLength(guards) > 0) WHERE JSONExtractString(fired, 'verdict') != 'allow') GROUP BY 1 ORDER BY count() DESC LIMIT 20) GROUP BY time, series ORDER BY time, series",
+          "queryType": "timeseries",
+          "format": 0
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Guards fired in total",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "odin-clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data in this time range"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "odin-clickhouse"
+          },
+          "editorType": "sql",
+          "rawSql": "SELECT concat(if(JSONExtractString(fired, 'name') != '', JSONExtractString(fired, 'name'), JSONExtractString(fired, 'guard')), ' ', if(JSONExtractString(fired, 'verdict') = 'error', 'error', JSONExtractString(fired, 'action'))) AS series, count() AS fired_count FROM (SELECT * FROM (SELECT at, arrayJoin(JSONExtractArrayRaw(guards)) AS fired FROM ${saga}.span_facts WHERE kind = 'call' AND $__timeFilter(at) AND JSONLength(guards) > 0) WHERE JSONExtractString(fired, 'verdict') != 'allow') GROUP BY series ORDER BY fired_count DESC LIMIT 100",
+          "queryType": "table",
+          "format": 1
+        }
+      ]
+    }
+  ]
+}
