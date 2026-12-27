@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -206,10 +207,17 @@ func TestGrafanaUser_CannotRaiseItsBounds(t *testing.T) {
 	}
 	for _, setting := range []string{
 		"max_execution_time = 91", "max_execution_time = 0", "max_memory_usage = 2147483648", "max_memory_usage = 0",
-		"max_threads = 8", "max_threads = 0", "max_concurrent_queries_for_user = 100", "max_concurrent_queries_for_user = 0",
+		"max_threads = 8", "max_concurrent_queries_for_user = 100", "max_concurrent_queries_for_user = 0",
 		"max_result_rows = 1000000", "max_result_rows = 0", "result_overflow_mode = 'break'", "readonly = 0",
 	} {
 		require.Contains(t, []int32{readOnly, constraintViolation}, code("SELECT 1 SETTINGS "+setting), setting)
+	}
+	// 0 is as many threads as there are processors. Where these are just the four that are allowed, nothing is raised and
+	// the store lets it through.
+	if err := run(grafana, "SELECT 1 SETTINGS max_threads = 0"); err != nil {
+		require.Equal(t, int32(constraintViolation), code("SELECT 1 SETTINGS max_threads = 0"))
+	} else {
+		require.Equal(t, 4, runtime.NumCPU())
 	}
 	// The plugin's driver sends the seconds left of the data source's timeout and five more, cut to a whole number:
 	// 34 or 35 for 30, 64 or 65 for the plugin's own default of 60.
