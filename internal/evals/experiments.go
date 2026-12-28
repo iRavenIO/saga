@@ -419,9 +419,9 @@ func (h *Handlers) compareExperiments(w http.ResponseWriter, r *http.Request) er
 	if err := also(r, readTraces); err != nil {
 		return err
 	}
-	list := strings.Split(r.URL.Query().Get("ids"), ",")
-	if len(list) < 2 || len(list) > mostCompared {
-		return httpx.Invalid("ids")
+	list, before, err := compared(r)
+	if err != nil {
+		return err
 	}
 	type side struct {
 		ID      string     `json:"id"`
@@ -437,10 +437,8 @@ func (h *Handlers) compareExperiments(w http.ResponseWriter, r *http.Request) er
 		Scores map[string][]chq.Value `json:"scores"`
 	}
 	sides := make([]side, len(list))
+	all := make([]store.Experiment, len(list))
 	for i, id := range list {
-		if !ids.Valid(id, "exp") || slices.Contains(list[:i], id) {
-			return httpx.Invalid("ids")
-		}
 		e, err := h.Experiments.Get(r.Context(), id)
 		if err != nil {
 			return fault(err, "")
@@ -453,6 +451,7 @@ func (h *Handlers) compareExperiments(w http.ResponseWriter, r *http.Request) er
 		if err != nil {
 			return err
 		}
+		all[i] = e
 		sides[i] = side{id, e.Name, scores, sum.Credits, sum.Ms, sum.Rows, sum.Errors}
 	}
 	items, scores, err := h.Traces.Differing(r.Context(), list, mostDiffering+1)
@@ -468,5 +467,10 @@ func (h *Handlers) compareExperiments(w http.ResponseWriter, r *http.Request) er
 		differ[i] = differing{item, scores[item]}
 	}
 	out["differ"] = differ
+	if r.URL.Query().Has("score") {
+		if err := h.result(r, all[:before], all[before:], out); err != nil {
+			return err
+		}
+	}
 	return httpx.JSON(w, http.StatusOK, out)
 }

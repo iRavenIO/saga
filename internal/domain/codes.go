@@ -16,6 +16,8 @@ func init() {
 	errs.Register("held_out_seen", 409, "An experiment has run items of this part. Make a new dataset to keep a part aside.")
 	errs.Register("held_out_fixed", 409, "The held-out part of a dataset stays as it was named.")
 	errs.Register("held_out_mixed", 409, "An experiment takes either exactly the held-out part or nothing of it.")
+	errs.Register("not_comparable", 400, "The experiments differ in more than their target, or are not finished. The details say in what.")
+	errs.Register("score_not_comparable", 400, "Scores of this config have no order, so no version is better by them.")
 	errs.Register("ceiling_reached", 429, "The ceiling of the key for evaluations is reached.")
 	errs.Register("upstream_error", 502, "The model did not give an answer that can be used.")
 }

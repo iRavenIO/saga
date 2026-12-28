@@ -76,8 +76,13 @@ func TestDataset_ASessionIsInOnePart(t *testing.T) {
 
 	shown := e.ask(t, e.see, "GET", "/saga/v1/datasets/"+set, "", 200)
 	require.Equal(t, m{"of": 3.0, "take": []any{float64(aside)}}, m(shown["held_out"].(map[string]any)))
-	require.Equal(t, m{"held_out": map[string]any{"items": float64(len(held)), "groups": float64(len(a))}, "rest": map[string]any{"items": float64(len(rest)), "groups": float64(len(b))}},
-		m(shown["sizes"].(map[string]any)))
+	sizes := shown["sizes"].(map[string]any)
+	for part, want := range map[string][]any{"held_out": {float64(len(held)), float64(len(a))}, "rest": {float64(len(rest)), float64(len(b))}} {
+		got := sizes[part].(map[string]any)
+		require.Equal(t, want, []any{got["items"], got["groups"]}, part)
+		require.NotEmpty(t, got["shows"].(map[string]any)["sentences"], part)
+	}
+	require.NotContains(t, sizes, "all")
 	for _, wrong := range []string{"&of=3", "&take=1", "&of=1&take=0", "&of=3&take=3", "&of=3&take=1,1", "&of=x&take=1"} {
 		e.ask(t, e.dev, "GET", "/saga/v1/datasets/"+set+"/items?limit=200"+wrong, "", 400)
 	}
