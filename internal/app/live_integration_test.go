@@ -6,9 +6,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -32,7 +34,8 @@ import (
 // openStream opens a live stream and reads up to its first line, after which the stream is subscribed.
 func openStream(t *testing.T, address, token, query string) (*bufio.Scanner, func()) {
 	t.Helper()
-	r, err := http.NewRequestWithContext(t.Context(), "GET", address+"/saga/v1/live?"+query, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	r, err := http.NewRequestWithContext(ctx, "GET", address+"/saga/v1/live?"+query, nil)
 	require.NoError(t, err)
 	r.Header.Set("Authorization", "Bearer "+token)
 	res, err := http.DefaultClient.Do(r)
@@ -41,7 +44,10 @@ func openStream(t *testing.T, address, token, query string) (*bufio.Scanner, fun
 	lines := bufio.NewScanner(res.Body)
 	require.True(t, lines.Scan())
 	require.Equal(t, ": open", lines.Text())
-	return lines, func() { _ = res.Body.Close() }
+	return lines, func() {
+		cancel()
+		_ = res.Body.Close()
+	}
 }
 
 // nextData gives the data of the next event.
@@ -89,9 +95,13 @@ func started(t *testing.T, s *setup, service string, env ...string) (stop func()
 	}
 }
 
-// A span goes through the running ingest service to a stream of the running query service within two seconds.
-// Stopping the query service ends the open stream.
-func TestLive_SpanWithin2s(t *testing.T) {
+// arrives is how long a test waits for a span before it says that the span does not come.
+const arrives = 30 * time.Second
+
+// liveSpans runs the ingest and the query service and opens a stream. send publishes a span and gives the data
+// of the event that follows.
+func liveSpans(t *testing.T) (send func(span string) string, stop func()) {
+	t.Helper()
 	s := prepare(t)
 	s.migrate(t)
 	issuer := testkit.NewIssuer(t, s.store, clock.System{})
@@ -110,33 +120,73 @@ func TestLive_SpanWithin2s(t *testing.T) {
 		"ODIN_BASE_URL="+issuer.Base)
 	token := issuer.Token(t, map[string]any{"role": "reader", "tid": s.stack.Tenant})
 	lines, done := openStream(t, "http://"+public, token, "name=chat")
-	defer done()
+	t.Cleanup(done)
 
-	send := func(span string) {
+	send = func(span string) string {
 		require.NoError(t, q.Publish(t.Context(), ingest.Subject, queue.Actor{}, record("tr", span, m{"name": "chat",
 			"input": "hidden-input", "output": "hidden-output"})))
 		ours(t, s, js)
+		late := time.AfterFunc(arrives, done)
+		defer late.Stop()
+		data := nextData(t, lines)
+		require.Contains(t, data, `"span":"`+span+`"`)
+		return data
 	}
 	// The first span only shows that the writer reads: a service that has just started looks for its trace store
 	// every few seconds.
 	send("first")
-	require.Contains(t, nextData(t, lines), `"span":"first"`)
+	return send, func() {
+		stopQuery()
+		for lines.Scan() {
+		}
+		require.NoError(t, lines.Err(), "the stream ends whole")
+		stopIngest()
+	}
+}
 
-	sent := time.Now()
-	send("a")
-	data := nextData(t, lines)
-	took := time.Since(sent)
-	t.Logf("the span was on the stream after %d ms", took.Milliseconds())
+// A span goes through the running ingest service to a stream of the running query service.
+// Stopping the query service ends the open stream.
+func TestLive_SpanComes(t *testing.T) {
+	send, stop := liveSpans(t)
 
-	require.Less(t, took, 2*time.Second)
+	data := send("a")
 	require.Contains(t, data, `"trace":"tr"`)
 	require.NotContains(t, data, "hidden")
 
-	stopQuery()
-	for lines.Scan() {
+	stop()
+}
+
+// How long a span takes to the stream depends on the machine, so it is measured apart from the required tests
+// (report.yml).
+func TestLive_SpanSpeed(t *testing.T) {
+	if os.Getenv(measure) == "" {
+		t.Logf("NOT MEASURED: set %s=1 to time a span on its way to the stream", measure)
+		return
 	}
-	require.NoError(t, lines.Err(), "the stream ends whole")
-	stopIngest()
+	const runs, limit = 20, 2 * time.Second
+	send, stop := liveSpans(t)
+
+	var took []time.Duration
+	for i := range runs {
+		sent := time.Now()
+		send(fmt.Sprintf("a%02d", i))
+		took = append(took, time.Since(sent))
+	}
+	stop()
+
+	slices.Sort(took)
+	median := (took[runs/2-1] + took[runs/2]) / 2
+	table := fmt.Sprintf("| Span to the live stream | Median | Slowest | of %d runs |\n|---|---|---|---|\n| | %d ms | %d ms | |\n",
+		runs, median.Milliseconds(), took[runs-1].Milliseconds())
+	t.Log("\n" + table)
+	if path := os.Getenv("GITHUB_STEP_SUMMARY"); path != "" {
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = f.WriteString(table)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+	}
+	require.LessOrEqual(t, median, limit)
 }
 
 // The stream goes on after the queue was lost. The queue is lost to this service alone: a relay of the test is
