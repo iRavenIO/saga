@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base32"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/odin/pkg/rq"
+	"github.com/iRavenIO/saga/internal/domain"
 )
 
 // MostDatasets is the most datasets an installation has.
@@ -24,6 +26,31 @@ type Dataset struct {
 	ID, Name, Description string
 	ItemVersion, Items    int64
 	Version               int64
+	// HeldOut is the part that is kept aside, and nil when none is named.
+	HeldOut *domain.Parts
+	// seen is what the experiments took until now, as it is stored. A trigger writes it with each new experiment.
+	seen string
+}
+
+// Seen tells whether an experiment took a group that can be in these parts.
+func (d Dataset) Seen(parts domain.Parts) (bool, error) {
+	var all []domain.Parts
+	if err := json.Unmarshal([]byte(d.seen), &all); err != nil {
+		return false, err
+	}
+	for _, p := range all {
+		if _, apart := p.Against(parts); !apart {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func partsText(p *domain.Parts) string {
+	if p == nil {
+		return ""
+	}
+	return p.Text()
 }
 
 // Datasets reads and writes saga_dataset.
@@ -34,7 +61,7 @@ type Datasets struct {
 }
 
 func (s *Datasets) read(ctx context.Context, where string, args ...any) ([]Dataset, error) {
-	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, name, description, item_version, items, version FROM saga_dataset WHERE tenant_id = ?" +
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, name, description, item_version, items, version, held_out, seen FROM saga_dataset WHERE tenant_id = ?" +
 		where + " ORDER BY name", Args: append([]any{s.Tenant}, args...)})
 	if err != nil {
 		return nil, err
@@ -42,7 +69,11 @@ func (s *Datasets) read(ctx context.Context, where string, args ...any) ([]Datas
 	out := []Dataset{}
 	for rows.Next() {
 		var d Dataset
-		if err := rows.Scan(&d.ID, &d.Name, &d.Description, &d.ItemVersion, &d.Items, &d.Version); err != nil {
+		var held string
+		if err := rows.Scan(&d.ID, &d.Name, &d.Description, &d.ItemVersion, &d.Items, &d.Version, &held, &d.seen); err != nil {
+			return nil, err
+		}
+		if d.HeldOut, err = domain.ReadParts(held); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -66,11 +97,11 @@ func (s *Datasets) Get(ctx context.Context, id string) (Dataset, error) {
 }
 
 // Create writes a new, empty dataset.
-func (s *Datasets) Create(ctx context.Context, name, description string) (Dataset, error) {
+func (s *Datasets) Create(ctx context.Context, name, description string, held *domain.Parts) (Dataset, error) {
 	id, now := ids.New("dts"), s.Clock.Now().UnixMilli()
-	if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO saga_dataset (id, name, description, tenant_id, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?" +
+	if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO saga_dataset (id, name, description, held_out, tenant_id, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?" +
 		" WHERE (SELECT count(*) FROM saga_dataset WHERE tenant_id = ?) < ? ON CONFLICT DO NOTHING",
-		Args: []any{id, name, description, s.Tenant, now, now, s.Tenant, MostDatasets}}); err != nil {
+		Args: []any{id, name, description, partsText(held), s.Tenant, now, now, s.Tenant, MostDatasets}}); err != nil {
 		return Dataset{}, err
 	}
 	made, err := s.Get(ctx, id)
@@ -80,7 +111,8 @@ func (s *Datasets) Create(ctx context.Context, name, description string) (Datase
 	return made, err
 }
 
-// Change alters the name and the description of a dataset that is at the given version.
+// Change alters the name and the description of a dataset that is at the given version, and names its held-out part. That
+// goes only while no experiment saw anything new meanwhile.
 func (s *Datasets) Change(ctx context.Context, id string, version int64, edit func(*Dataset) error) (Dataset, error) {
 	d, err := s.Get(ctx, id)
 	if err != nil {
@@ -89,12 +121,15 @@ func (s *Datasets) Change(ctx context.Context, id string, version int64, edit fu
 	if d.Version != version {
 		return Dataset{}, conflict(d.Version)
 	}
+	before := partsText(d.HeldOut)
 	if err := edit(&d); err != nil {
 		return Dataset{}, err
 	}
+	held := partsText(d.HeldOut)
 	d.Version = version + 1
-	res, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE saga_dataset SET name = ?, description = ?, updated_at = ?, version = version + 1" +
-		" WHERE tenant_id = ? AND id = ? AND version = ?", Args: []any{d.Name, d.Description, s.Clock.Now().UnixMilli(), s.Tenant, id, version}})
+	res, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE saga_dataset SET name = ?, description = ?, held_out = ?, updated_at = ?, version = version + 1" +
+		" WHERE tenant_id = ? AND id = ? AND version = ? AND (? OR seen = ?)",
+		Args: []any{d.Name, d.Description, held, s.Clock.Now().UnixMilli(), s.Tenant, id, version, held == before, d.seen}})
 	return changed(res, err, d, func() (Dataset, int64, error) {
 		now, err := s.Get(ctx, id)
 		return now, now.Version, err

@@ -10,6 +10,8 @@ The tables of Saga. The `.sql` files are built into the program by `settings.go`
 | `0004_share.sql` | `saga_share`: the links that show one trace, with the hash of each token and who made and ended it |
 | `0005_evals.sql` | `saga_prompt_version.made_with`, by which a version that is sent twice is made once; how far each judge has come |
 | `0007_request_key.sql` | `saga_request_key`: the Idempotency-Keys, with the text of `odin/pkg/once`; `saga_dataset_write`: the version that a write of items took |
+| `0008_experiment_skipped.sql` | `saga_experiment.skipped`: the items that an experiment with a system text left out |
+| `0009_parts.sql` | the held-out part of a dataset, the parts that experiments saw, and what an experiment takes |
 | [`clickhouse/`](clickhouse/README.md) | the tables of the trace store |
 
 ## Use

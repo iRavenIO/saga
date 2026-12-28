@@ -8,6 +8,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/rq"
+	"github.com/iRavenIO/saga/internal/domain"
 )
 
 // The states of an experiment.
@@ -33,8 +34,8 @@ type Target struct {
 	AllItems     bool   `json:"all_items,omitempty"`
 }
 
-// storedTarget is a target as its row has it. A release up to 0.6 does not know a system text and would run the
-// experiment without it, for example beside a newer copy during an update. So the target stands in Whole, which such a
+// storedTarget is a target as its row has it. A release up to 0.6 knows no system text and no parts and would run the
+// experiment without them, for example beside a newer copy during an update. So the target stands in Whole, which such a
 // copy does not read, and beside it a prompt that nobody can have: that copy makes no call and ends the experiment with
 // the reason part_missing.
 type storedTarget struct {
@@ -42,8 +43,8 @@ type storedTarget struct {
 	Whole *Target `json:"whole,omitempty"`
 }
 
-func targetToStore(t Target) string {
-	if t.System == "" {
+func targetToStore(t Target, parts bool) string {
+	if t.System == "" && !parts {
 		return asText(t)
 	}
 	return asText(storedTarget{Target: Target{Prompt: &TargetPrompt{}}, Whole: &t})
@@ -81,8 +82,13 @@ type Experiment struct {
 	State               string
 	Total, Done, Failed int64
 	Skipped             int64
-	MadeBy              string
-	CreatedAt           int64
+	// Parts are those that were asked for. Leaves is the held-out part of the dataset when none were, and LeftOut how many
+	// items it has. HeldOut says that the experiment takes exactly the held-out part.
+	Parts, Leaves *domain.Parts
+	LeftOut       int64
+	HeldOut       bool
+	MadeBy        string
+	CreatedAt     int64
 	// Reason is why it failed, and empty in every other state.
 	Reason string
 }
@@ -94,8 +100,11 @@ type Experiments struct {
 	Clock  clock.Clock
 }
 
-func (s *Experiments) read(ctx context.Context, tail string, args ...any) ([]Experiment, error) {
-	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, name, dataset, dataset_version, target, settings, judges, state, total, done, failed, skipped, made_by, created_at, reason" +
+// withoutText is a target without its system text, which can be long and which a list does not show.
+const withoutText = "json_remove(target, '$.whole.system')"
+
+func (s *Experiments) read(ctx context.Context, target, tail string, args ...any) ([]Experiment, error) {
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, name, dataset, dataset_version, " + target + ", settings, judges, state, total, done, failed, skipped, made_by, created_at, reason, parts, leaves, left_out, held_out" +
 		" FROM saga_experiment WHERE tenant_id = ?" + tail, Args: append([]any{s.Tenant}, args...)})
 	if err != nil {
 		return nil, err
@@ -103,12 +112,15 @@ func (s *Experiments) read(ctx context.Context, tail string, args ...any) ([]Exp
 	out := []Experiment{}
 	for rows.Next() {
 		var e Experiment
-		var target, settings, judges string
-		if err := rows.Scan(&e.ID, &e.Name, &e.Dataset, &e.DatasetVersion, &target, &settings, &judges, &e.State, &e.Total, &e.Done, &e.Failed, &e.Skipped,
-			&e.MadeBy, &e.CreatedAt, &e.Reason); err != nil {
+		var called, settings, judges, parts, leaves string
+		if err := rows.Scan(&e.ID, &e.Name, &e.Dataset, &e.DatasetVersion, &called, &settings, &judges, &e.State, &e.Total, &e.Done, &e.Failed, &e.Skipped,
+			&e.MadeBy, &e.CreatedAt, &e.Reason, &parts, &leaves, &e.LeftOut, &e.HeldOut); err != nil {
 			return nil, err
 		}
-		if errors.Join(readTarget(target, &e.Target), json.Unmarshal([]byte(settings), &e.Settings), json.Unmarshal([]byte(judges), &e.Judges)) != nil {
+		var wrongParts, wrongLeaves error
+		e.Parts, wrongParts = domain.ReadParts(parts)
+		e.Leaves, wrongLeaves = domain.ReadParts(leaves)
+		if errors.Join(readTarget(called, &e.Target), json.Unmarshal([]byte(settings), &e.Settings), json.Unmarshal([]byte(judges), &e.Judges), wrongParts, wrongLeaves) != nil {
 			return nil, errors.New("store: an experiment cannot be read")
 		}
 		out = append(out, e)
@@ -116,7 +128,7 @@ func (s *Experiments) read(ctx context.Context, tail string, args ...any) ([]Exp
 	return out, nil
 }
 
-// List gives the experiments, the newest first, after one of them, and with a name only those of exactly this name.
+// List gives the experiments without their system texts, the newest first, after one of them, and with a name only those of exactly this name.
 func (s *Experiments) List(ctx context.Context, name string, afterAt int64, afterID string, limit int) ([]Experiment, error) {
 	where, args := "", []any{}
 	if name != "" {
@@ -125,17 +137,17 @@ func (s *Experiments) List(ctx context.Context, name string, afterAt int64, afte
 	if afterID != "" {
 		where, args = where+" AND (created_at, id) < (?, ?)", append(args, afterAt, afterID)
 	}
-	return s.read(ctx, where+" ORDER BY created_at DESC, id DESC LIMIT ?", append(args, limit)...)
+	return s.read(ctx, withoutText, where+" ORDER BY created_at DESC, id DESC LIMIT ?", append(args, limit)...)
 }
 
-// ToRun gives the experiments that are to run or that run, the oldest first.
+// ToRun gives the experiments that are to run or that run, the oldest first, without their system texts.
 func (s *Experiments) ToRun(ctx context.Context) ([]Experiment, error) {
-	return s.read(ctx, " AND state IN ('queued', 'running') ORDER BY created_at, id LIMIT 100")
+	return s.read(ctx, withoutText, " AND state IN ('queued', 'running') ORDER BY created_at, id LIMIT 100")
 }
 
 // Get gives one experiment, or ErrNone.
 func (s *Experiments) Get(ctx context.Context, id string) (Experiment, error) {
-	list, err := s.read(ctx, " AND id = ?", id)
+	list, err := s.read(ctx, "target", " AND id = ?", id)
 	if err != nil {
 		return Experiment{}, err
 	}
@@ -145,12 +157,15 @@ func (s *Experiments) Get(ctx context.Context, id string) (Experiment, error) {
 	return list[0], nil
 }
 
-// Create writes a new experiment on the present version of a dataset, or gives ErrNone when there is no such dataset.
-func (s *Experiments) Create(ctx context.Context, e Experiment) (Experiment, error) {
+// Create writes a new experiment on the present version of a dataset. It gives ErrNone when there is no such
+// dataset, or when it is not at the version and has not the held-out part that the caller knew.
+func (s *Experiments) Create(ctx context.Context, e Experiment, held *domain.Parts) (Experiment, error) {
+	parts, leaves := partsText(e.Parts), partsText(e.Leaves)
 	id, now := ids.New("exp"), s.Clock.Now().UnixMilli()
-	if err := makes(ctx, s.DB, id, rq.Stmt{SQL: "INSERT INTO saga_experiment (id, name, dataset, dataset_version, target, settings, judges, state, total, made_by, tenant_id, created_at, updated_at)" +
-		" SELECT ?, ?, id, item_version, ?, ?, ?, 'queued', items, ?, ?, ?, ? FROM saga_dataset WHERE tenant_id = ? AND id = ? ON CONFLICT DO NOTHING",
-		Args: []any{id, e.Name, targetToStore(e.Target), asText(e.Settings), words(e.Judges), e.MadeBy, s.Tenant, now, now, s.Tenant, e.Dataset}}); err != nil {
+	if err := makes(ctx, s.DB, id, rq.Stmt{SQL: "INSERT INTO saga_experiment (id, name, dataset, dataset_version, target, settings, judges, state, total, parts, leaves, left_out, held_out, made_by, tenant_id, created_at, updated_at)" +
+		" SELECT ?, ?, id, item_version, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ? FROM saga_dataset WHERE tenant_id = ? AND id = ? AND item_version = ? AND held_out = ? ON CONFLICT DO NOTHING",
+		Args: []any{id, e.Name, targetToStore(e.Target, parts != "" || leaves != ""), asText(e.Settings), words(e.Judges), e.Total, parts, leaves, e.LeftOut, e.HeldOut,
+			e.MadeBy, s.Tenant, now, now, s.Tenant, e.Dataset, e.DatasetVersion, partsText(held)}}); err != nil {
 		return Experiment{}, err
 	}
 	return s.Get(ctx, id)

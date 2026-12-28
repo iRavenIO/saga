@@ -1038,7 +1038,8 @@ paths:
     patch:
       summary: A change of a dataset (saga.evals.write)
       description: >-
-        A field that is left out or null stays as it is.
+        A field that is left out or null stays as it is. The held-out part is named once: after that 409 held_out_fixed. While
+        any experiment, also one removed since 0.7, took items that can be in the part, 409 held_out_seen; make a new dataset then.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -1070,6 +1071,8 @@ paths:
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: version, in: query, required: false, schema: { type: integer, minimum: 0 } }
+        - { name: of, in: query, required: false, schema: { type: integer, minimum: 2, maximum: 10 }, description: into how many parts the groups are cut }
+        - { name: take, in: query, required: false, schema: { type: string }, description: the numbers of the parts to list with commas between them }
         - { name: cursor, in: query, required: false, schema: { type: string } }
         - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200 } }
       responses:
@@ -1110,7 +1113,8 @@ paths:
     post:
       summary: Adds the calls that a filter selects (saga.evals.write, saga.traces.read and saga.content.read)
       description: >-
-        The last 24 hours when the filter names no range. A call that is an item already is not added again.
+        The last 24 hours when the filter names no range. A call that is an item already is not added again,
+        and a call of an experiment or a judge is never added.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -1241,7 +1245,9 @@ paths:
       description: >-
         Calls the target once for each item. No answer comes from a cache. With target.system each call has this text as its
         only system message, and an item whose chat is longer than one question is left out and counted in skipped. The
-        answer has the digest of the text and not the text.
+        answer has the digest of the text and not the text. In a dataset with a held-out part an experiment takes exactly
+        that part or nothing of it, else 409 held_out_mixed; without parts it takes the rest and says in left_out how many
+        items it left. 503 groups_not_ready while items from before the groups have none.
       requestBody:
         required: true
         content:
@@ -2245,6 +2251,33 @@ components:
         version: { type: integer }
         items: { type: integer }
         edit_version: { type: integer }
+        held_out: { $ref: "#/components/schemas/Parts" }
+        sizes: { $ref: "#/components/schemas/DatasetSizes" }
+    Parts:
+      type: object
+      required: [of, take]
+      additionalProperties: false
+      description: >-
+        Some of the parts of a dataset, cut by group. The part of a group is the first 8 bytes of SHA-256 over the id of the
+        dataset, a line feed and the group, read as a big-endian number, modulo of. testdata/parts.json has examples.
+      properties:
+        of: { type: integer, minimum: 2, maximum: 10 }
+        take: { type: array, minItems: 1, maxItems: 10, uniqueItems: true, items: { type: integer, minimum: 0, maximum: 9 } }
+    PartSize:
+      type: object
+      required: [items, groups]
+      additionalProperties: false
+      properties:
+        items: { type: integer }
+        groups: { type: integer }
+    DatasetSizes:
+      type: object
+      required: [held_out, rest]
+      additionalProperties: false
+      description: Only in the answer about one dataset with a held-out part, and not while items have no group.
+      properties:
+        held_out: { $ref: "#/components/schemas/PartSize" }
+        rest: { $ref: "#/components/schemas/PartSize" }
     DatasetList:
       type: object
       required: [datasets, next_cursor]
@@ -2259,6 +2292,7 @@ components:
       properties:
         name: { type: string }
         description: { type: string }
+        held_out: { $ref: "#/components/schemas/Parts" }
     DatasetChange:
       type: object
       required: [version]
@@ -2267,9 +2301,10 @@ components:
         version: { type: integer }
         name: { type: string }
         description: { type: string }
+        held_out: { $ref: "#/components/schemas/Parts" }
     DatasetItem:
       type: object
-      required: [id, version, input, expected, meta, from_trace, from_span, added_at]
+      required: [id, version, input, expected, meta, from_trace, from_span, added_at, group]
       additionalProperties: false
       properties:
         id: { type: string }
@@ -2280,6 +2315,7 @@ components:
         from_trace: { type: string }
         from_span: { type: string }
         added_at: { type: string, format: date-time }
+        group: { type: string, description: a hash that items of one session or one question share }
     DatasetItemList:
       type: object
       required: [items, next_cursor, version]
@@ -2296,6 +2332,7 @@ components:
         input: { type: [object, array, string] }
         expected: { type: [object, array, string] }
         meta: { type: object }
+        group: { type: string, maxLength: 200, description: items with the same text are one case; without it those with the same first question are }
     NewDatasetItems:
       type: object
       required: [items]
@@ -2431,7 +2468,7 @@ components:
         max_tokens: { type: integer }
     Experiment:
       type: object
-      required: [id, name, dataset, dataset_version, target, settings, judges, state, reason, total, done, failed, made_by, created_at]
+      required: [id, name, dataset, dataset_version, target, settings, judges, state, reason, total, done, failed, held_out, left_out, made_by, created_at]
       additionalProperties: false
       properties:
         id: { type: string }
@@ -2447,6 +2484,9 @@ components:
         done: { type: integer }
         failed: { type: integer }
         skipped: { $ref: "#/components/schemas/Skipped" }
+        parts: { $ref: "#/components/schemas/Parts" }
+        held_out: { type: boolean, description: it takes exactly the held-out part of the dataset }
+        left_out: { type: integer, description: the items of the held-out part that it left because it asked for no parts }
         made_by: { type: string }
         created_at: { type: string, format: date-time }
         rows: { type: array, items: { $ref: "#/components/schemas/ExperimentRow" } }
@@ -2481,6 +2521,7 @@ components:
         target: { $ref: "#/components/schemas/Target" }
         settings: { $ref: "#/components/schemas/CallSettings" }
         judges: { type: array, items: { type: string } }
+        parts: { $ref: "#/components/schemas/Parts" }
     ExperimentSide:
       type: object
       required: [id, name, scores, credits, ms, rows, errors]

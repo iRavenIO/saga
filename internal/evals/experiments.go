@@ -1,6 +1,7 @@
 package evals
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -71,6 +72,9 @@ type experiment struct {
 	Done           int64              `json:"done"`
 	Failed         int64              `json:"failed"`
 	Skipped        *skipped           `json:"skipped,omitempty"`
+	Parts          *domain.Parts      `json:"parts,omitempty"`
+	HeldOut        bool               `json:"held_out"`
+	LeftOut        int64              `json:"left_out"`
 	MadeBy         string             `json:"made_by"`
 	CreatedAt      time.Time          `json:"created_at"`
 }
@@ -95,7 +99,7 @@ func showExperiment(e store.Experiment) experiment {
 		left = &skipped{e.Skipped, longerChat}
 	}
 	return experiment{e.ID, e.Name, e.Dataset, e.DatasetVersion, t, e.Settings, append([]string{}, e.Judges...), e.State, e.Reason, e.Total, e.Done, e.Failed, left,
-		e.MadeBy, time.UnixMilli(e.CreatedAt).UTC()}
+		e.Parts, e.HeldOut, e.LeftOut, e.MadeBy, time.UnixMilli(e.CreatedAt).UTC()}
 }
 
 // showTo is an experiment with everything that this caller may read of it.
@@ -238,6 +242,7 @@ func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) erro
 		Target   target             `json:"target"`
 		Settings store.CallSettings `json:"settings"`
 		Judges   []string           `json:"judges"`
+		Parts    *domain.Parts      `json:"parts"`
 	}
 	if err := decode(r, &in); err != nil {
 		return err
@@ -259,6 +264,8 @@ func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) erro
 		return httpx.Invalid("max_tokens")
 	case !okSystem(t):
 		return httpx.Invalid("target")
+	case in.Parts != nil && !in.Parts.Valid():
+		return httpx.Invalid("parts")
 	case len(in.Judges) > mostExperimentJudges:
 		return httpx.Invalid("judges")
 	}
@@ -292,14 +299,52 @@ func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) erro
 		sum := sha256.Sum256([]byte(t.System.Text))
 		made.System, made.SystemSHA256 = t.System.Text, hex.EncodeToString(sum[:])
 	}
-	e, err := h.Experiments.Create(r.Context(), store.Experiment{Name: in.Name, Dataset: in.Dataset, Target: made, Settings: s, Judges: in.Judges, MadeBy: maker(r)})
+	d, err := h.Datasets.Get(r.Context(), in.Dataset)
 	if errors.Is(err, store.ErrNone) {
 		return broken("dataset", "unknown")
 	}
 	if err != nil {
 		return fault(err, "")
 	}
+	e, err := h.takes(r.Context(), d, store.Experiment{Name: in.Name, Dataset: in.Dataset, Target: made, Settings: s, Judges: in.Judges, Parts: in.Parts, MadeBy: maker(r)})
+	if err != nil {
+		return err
+	}
+	e, err = h.Experiments.Create(r.Context(), e, d.HeldOut)
+	if errors.Is(err, store.ErrNone) {
+		// Since it was read it was removed, or got other items or a held-out part.
+		return errs.New("version_conflict")
+	}
+	if err != nil {
+		return fault(err, "")
+	}
 	return httpx.JSON(w, http.StatusCreated, showExperiment(e))
+}
+
+// takes works out which items an experiment runs and how many they are. The run counts them again.
+func (h *Handlers) takes(ctx context.Context, d store.Dataset, e store.Experiment) (store.Experiment, error) {
+	left, err := h.Traces.Ungrouped(ctx, d.ID, d.ItemVersion)
+	if err != nil {
+		return e, err
+	}
+	if left > 0 {
+		return e, errs.New("groups_not_ready")
+	}
+	e.DatasetVersion = d.ItemVersion
+	if held := d.HeldOut; held != nil && e.Parts == nil {
+		e.Leaves = held
+		if e.LeftOut, _, err = h.Traces.CountItems(ctx, d.ID, d.ItemVersion, chq.Pick{In: held}); err != nil {
+			return e, err
+		}
+	} else if held != nil {
+		same, apart := e.Parts.Against(*held)
+		if !same && !apart {
+			return e, errs.New("held_out_mixed", map[string]any{"held_out": held})
+		}
+		e.HeldOut = same
+	}
+	e.Total, _, err = h.Traces.CountItems(ctx, d.ID, d.ItemVersion, chq.Pick{In: e.Parts, Out: e.Leaves})
+	return e, err
 }
 
 // okSystem tells whether the part of a target about the system text is whole. What was no UTF-8 came through the reading of

@@ -1,0 +1,26 @@
+{
+  "dataset": "dts_01jzzzzzzzexampledatasetaa",
+  "of": 3,
+  "groups": [
+    {"given": "case 0", "group": "da5fa995e0a858a1e5b90d36128cd630", "part": 0},
+    {"given": "case 1", "group": "8cab036704b24ee5871876b5d7250465", "part": 2},
+    {"given": "case 2", "group": "1672b692e3151f819ced86287f66dbca", "part": 0},
+    {"given": "case 3", "group": "b71d1c5bf9316e83e2a481a5c7ee35fc", "part": 1},
+    {"given": "case 4", "group": "a2ace94d6f23dfd5a7cc59c40adc287f", "part": 1},
+    {"given": "case 5", "group": "75f6c6ac94950a2ea45581b81af7c113", "part": 0},
+    {"given": "case 6", "group": "bad4644e7e80da6ce6a5f5f58440f01e", "part": 0},
+    {"given": "case 7", "group": "8b689146707ecb3d362c6a9a9f57864c", "part": 1},
+    {"given": "case 8", "group": "cc93f84cc583cfb151a2ef4a3f238b3b", "part": 2},
+    {"given": "case 9", "group": "921cf05cd69071a3ca90f3829ec93a9d", "part": 1},
+    {"given": "case 10", "group": "a0812a763cd98ad52c73fe50300d8de4", "part": 1},
+    {"given": "case 11", "group": "ebf105439685f2000cd7592ce9d4a504", "part": 1},
+    {"given": "case 12", "group": "014688199efd32d965f800cda6071b39", "part": 1},
+    {"given": "case 13", "group": "2133ea8eda4c19e8a4a7f204668b3ee0", "part": 1},
+    {"given": "case 14", "group": "8b23b3dd70d8daf29d6c9eb905151b24", "part": 2},
+    {"given": "case 15", "group": "250cc3d325fc8dc857dc4a904695d51b", "part": 1},
+    {"given": "case 16", "group": "79ee8b9a70c6439e81dbd60957d78a93", "part": 0},
+    {"given": "case 17", "group": "9d326ed66ee4adfa7adeac0224fc7011", "part": 0},
+    {"given": "case 18", "group": "25d738c7dd6fa860781520803c456d68", "part": 0},
+    {"given": "case 19", "group": "86d1667b6db34f08fb5f8db3e37023ae", "part": 0}
+  ]
+}

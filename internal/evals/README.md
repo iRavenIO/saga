@@ -9,6 +9,7 @@ The evals service: score configs, review queues, prompts, datasets, judges and e
 | `review.go` | review queues, who may review, the items, and filling the queues |
 | `prompts.go` | prompts, versions, labels, comparing; writes the labels into the cache for `query` |
 | `datasets.go` | datasets, their items, items from traces, export |
+| `groups.go` | the group of an item, and filling it in for the items that have none |
 | `judges.go` | judges; `try`: one question to a judge and the check of its answer |
 | `judge_run.go` | one round of a judge over what was written since the last |
 | `experiments.go` | experiments: make, stop, continue, rows, compare |
@@ -38,6 +39,8 @@ The evals service: score configs, review queues, prompts, datasets, judges and e
 - Every call of an experiment or a judge says `odin-cache: no-store`: two tries of an item are two answers.
 - The system text of an experiment is given only in the answer about that experiment, and only to a caller with `saga.content.read`. Everywhere else stands its SHA-256.
 - An experiment that uses what release 0.6 does not know is stored so that such a copy cannot run it: it fails there with `part_missing` and makes no call (`storedTarget`).
+- Items of one session, one trace, one given group or one first question have one group, a hash. A dataset is cut into parts by group (`domain.PartOf`), never by item. An item without a group is never run: it could be in any part.
+- What experiments saw of a dataset is written into `saga_dataset.seen` by a trigger, so that it also holds for an older copy and after an experiment is removed.
 - The row of an item is written before its call, with the error `unfinished`. A copy that takes a run over leaves such an item alone; only `continue` calls it again. A store that takes no row is tried five times, then the experiment is `failed` with the reason `row_not_written`.
 - While Huginn is not part of the installation, the routes of judges and experiments answer 404 and their work rests. What is stored stays, and goes on when Huginn is on.
 - Content leaves in bulk only with `saga.export`, and each export of a dataset publishes `odin.saga.export.made` first. Items from traces need what reading a trace with its content needs.
