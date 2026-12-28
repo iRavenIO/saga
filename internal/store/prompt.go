@@ -149,7 +149,7 @@ func (s *Prompts) one(ctx context.Context, level rq.Level, sql string, args ...a
 // the statement that writes, and a request that is sent twice makes one version.
 func (s *Prompts) AddVersion(ctx context.Context, prompt string, v PromptVersion) (PromptVersion, error) {
 	now, with := s.Clock.Now().UnixMilli(), ids.New("rqs")
-	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO saga_prompt_version (prompt, version, body, variables, config, note, made_by, made_at, made_with, tenant_id, created_at, updated_at)" +
+	err := makes(ctx, s.DB, with, rq.Stmt{SQL: "INSERT INTO saga_prompt_version (prompt, version, body, variables, config, note, made_by, made_at, made_with, tenant_id, created_at, updated_at)" +
 		" SELECT ?, (SELECT coalesce(max(version), 0) + 1 FROM saga_prompt_version WHERE prompt = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" +
 		" WHERE NOT EXISTS (SELECT 1 FROM saga_prompt_version WHERE prompt = ? AND made_with = ?)",
 		Args: []any{prompt, prompt, v.Body, words(v.Variables), v.Config, v.Note, v.MadeBy, now, with, s.Tenant, now, now, prompt, with}},
@@ -160,6 +160,11 @@ func (s *Prompts) AddVersion(ctx context.Context, prompt string, v PromptVersion
 	if err != nil {
 		return PromptVersion{}, err
 	}
+	return s.VersionMadeWith(ctx, prompt, with)
+}
+
+// VersionMadeWith gives the version that a request made, by the id that its Idempotency-Key names.
+func (s *Prompts) VersionMadeWith(ctx context.Context, prompt, with string) (PromptVersion, error) {
 	return s.one(ctx, rq.Weak, versionColumns+" WHERE tenant_id = ? AND prompt = ? AND made_with = ?", s.Tenant, prompt, with)
 }
 

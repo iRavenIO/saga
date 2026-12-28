@@ -8,6 +8,7 @@ import (
 
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/odin/pkg/rq"
 )
 
@@ -155,10 +156,19 @@ func (s *Deletions) Waiting(ctx context.Context, again time.Duration) (int, time
 const gone = "deleted"
 
 // RemovePerson takes a user out of every table of rqlite that names one, in one
-// transaction. It is safe to repeat. It gives the share links of the user that it ended.
+// transaction after the kept answers. It is safe to repeat. It gives the share links of the user that it ended.
 func (s *Deletions) RemovePerson(ctx context.Context, user string) ([]Share, error) {
 	if !IsUser(user) {
 		return nil, ErrNotAUser
+	}
+	// The kept answers of the user's requests can name them. They go first: when that fails, no share has ended yet, and
+	// the next try still finds those whose end is to be told.
+	keys, err := once.Open(s.DB, KeyPrefix, s.Clock)
+	if err != nil {
+		return nil, err
+	}
+	if err := keys.Forget(ctx, user); err != nil {
+		return nil, err
 	}
 	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, trace FROM saga_share WHERE tenant_id = ? AND maker_id = ? AND ended_at = 0",
 		Args: []any{s.Tenant, user}})

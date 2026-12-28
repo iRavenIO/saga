@@ -21,8 +21,6 @@ import (
 	"github.com/iRavenIO/odin/pkg/authz"
 	"github.com/iRavenIO/odin/pkg/cache"
 	"github.com/iRavenIO/odin/pkg/ch"
-	"github.com/iRavenIO/odin/pkg/clock"
-	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/testkit"
 	"github.com/iRavenIO/saga/internal/chq"
@@ -69,7 +67,7 @@ func evalsOn(t *testing.T) *judging {
 	r := queryService(t)
 	clk := testkit.Clock(time.Now())
 	i := r.issuer
-	rt := authz.NewRouter(authz.Deps{Limits: httpx.Limits{Product: "saga", Cache: r.s.store, Clock: clock.System{}}, BaseURL: i.Base,
+	rt := authz.NewRouter(authz.Deps{Limits: r.s.limits(t), BaseURL: i.Base,
 		InstallState: func(context.Context) (string, error) { return "installed", nil }, Verifier: i.Verifier()})
 	e := &judging{reading: r, clock: clk, events: testkit.Queue(r.s.stack.Tenant, clk)}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {

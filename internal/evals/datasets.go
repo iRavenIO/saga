@@ -15,7 +15,6 @@ import (
 	"github.com/iRavenIO/odin/pkg/credential"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
-	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/saga/internal/chq"
 	"github.com/iRavenIO/saga/internal/domain"
 	"github.com/iRavenIO/saga/internal/store"
@@ -251,13 +250,34 @@ func cursorAfter(more bool, last func() string) *string {
 	return &c
 }
 
-// counted writes how many items the dataset has now, and gives how many came with this version.
+// countTries bounds how often the items are counted anew because others write at the same time.
+const countTries = 10
+
+// counted writes how many items the dataset has now, and gives how many came with this version. A version that came
+// after it has its items too, and may have been counted before they were there. Two who count at once can write in the
+// wrong order, so each looks again until what is written is what it counts.
 func (h *Handlers) counted(ctx context.Context, id string, version int64) (int64, error) {
-	all, came, err := h.Traces.CountItems(ctx, id, version)
+	_, came, err := h.Traces.CountItems(ctx, id, version)
 	if err != nil {
 		return 0, err
 	}
-	return came, datasetFault(h.Datasets.Counted(ctx, id, version, all))
+	for range countTries {
+		d, err := h.Datasets.Get(ctx, id)
+		if err != nil {
+			return 0, datasetFault(err)
+		}
+		all, _, err := h.Traces.CountItems(ctx, id, d.ItemVersion)
+		if err != nil {
+			return 0, err
+		}
+		if all == d.Items {
+			break
+		}
+		if err := h.Datasets.Counted(ctx, id, d.ItemVersion, all); err != nil {
+			return 0, datasetFault(err)
+		}
+	}
+	return came, nil
 }
 
 func (h *Handlers) addItems(w http.ResponseWriter, r *http.Request) error {
@@ -278,12 +298,12 @@ func (h *Handlers) addItems(w http.ResponseWriter, r *http.Request) error {
 	if len(in.Items) == 0 || len(in.Items) > mostItems {
 		return httpx.Invalid("items")
 	}
-	items, added, now := make([]chq.Item, len(in.Items)), make([]string, len(in.Items)), h.Clock.Now().UTC()
+	items, added := make([]chq.Item, len(in.Items)), make([]string, len(in.Items))
 	for i, v := range in.Items {
 		wrong := func(field string) error {
 			return errs.New("invalid_request", map[string]any{"index": i, "field": field})
 		}
-		item := chq.Item{ID: ids.New("dsi"), Meta: "{}", AddedAt: now}
+		item := chq.Item{Meta: "{}"}
 		var ok bool
 		if item.Input, ok = kept(v.Input); !ok || item.Input == "" {
 			return wrong("input")
@@ -297,23 +317,28 @@ func (h *Handlers) addItems(w http.ResponseWriter, r *http.Request) error {
 			}
 			item.Meta = string(v.Meta)
 		}
-		items[i], added[i] = item, item.ID
+		items[i] = item
 	}
 	spans, err := h.Write(r.Context())
 	if err != nil {
 		return traceFault(r.Context(), err)
 	}
-	version, err := h.Datasets.NextVersion(r.Context(), d.ID)
+	to, err := h.Datasets.NextVersion(r.Context(), d.ID)
 	if err != nil {
 		return datasetFault(err)
 	}
-	if err := spans.AddItems(r.Context(), h.Tenant, d.ID, version, items); err != nil {
+	// A repeated request has the same write, so its rows replace those that are there.
+	for i := range items {
+		items[i].ID, items[i].AddedAt = to.Item(i), to.At
+		added[i] = items[i].ID
+	}
+	if err := spans.AddItems(r.Context(), h.Tenant, d.ID, to.Version, items); err != nil {
 		return traceFault(r.Context(), err)
 	}
-	if _, err := h.counted(r.Context(), d.ID, version); err != nil {
+	if _, err := h.counted(r.Context(), d.ID, to.Version); err != nil {
 		return err
 	}
-	return httpx.JSON(w, http.StatusCreated, map[string]any{"ids": added, "version": version})
+	return httpx.JSON(w, http.StatusCreated, map[string]any{"ids": added, "version": to.Version})
 }
 
 func (h *Handlers) removeItem(w http.ResponseWriter, r *http.Request) error {
@@ -336,14 +361,14 @@ func (h *Handlers) removeItem(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return traceFault(r.Context(), err)
 	}
-	version, err := h.Datasets.NextVersion(r.Context(), d.ID)
+	to, err := h.Datasets.NextVersion(r.Context(), d.ID)
 	if err != nil {
 		return datasetFault(err)
 	}
-	if err := spans.RemoveItem(r.Context(), h.Tenant, d.ID, item, version, h.Clock.Now()); err != nil {
+	if err := spans.RemoveItem(r.Context(), h.Tenant, d.ID, item, to.Version, h.Clock.Now()); err != nil {
 		return traceFault(r.Context(), err)
 	}
-	if _, err := h.counted(r.Context(), d.ID, version); err != nil {
+	if _, err := h.counted(r.Context(), d.ID, to.Version); err != nil {
 		return err
 	}
 	return httpx.NoContent(w)
@@ -374,20 +399,13 @@ func (h *Handlers) addSpans(w http.ResponseWriter, r *http.Request) error {
 	if limit < 1 || limit > mostSpans {
 		return httpx.Invalid("limit")
 	}
-	var f domain.Filter
+	var asked domain.Filter
 	body := json.NewDecoder(bytes.NewReader(in.Filter))
 	body.DisallowUnknownFields()
-	if len(in.Filter) == 0 || len(in.Filter) > mostFilter || body.Decode(&f) != nil || f.Check() != "" || f.Q != "" {
+	if len(in.Filter) == 0 || len(in.Filter) > mostFilter || body.Decode(&asked) != nil || asked.Check() != "" || asked.Q != "" {
 		return httpx.Invalid("filter")
 	}
-	now := h.Clock.Now()
-	if f.To.IsZero() {
-		f.To = now.Add(time.Millisecond)
-	}
-	if f.From.IsZero() {
-		f.From = f.To.Add(-24 * time.Hour)
-	}
-	if !f.From.Before(f.To) {
+	if f := within(asked, h.Clock.Now()); !f.From.Before(f.To) {
 		return httpx.Invalid("filter")
 	}
 	if !h.Kept() {
@@ -397,18 +415,39 @@ func (h *Handlers) addSpans(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return traceFault(r.Context(), err)
 	}
-	version, err := h.Datasets.NextVersion(r.Context(), d.ID)
+	to, err := h.Datasets.NextVersion(r.Context(), d.ID)
 	if err != nil {
 		return datasetFault(err)
 	}
-	if err := spans.AddSpans(r.Context(), h.Tenant, d.ID, version, f, limit, now); err != nil {
-		return traceFault(r.Context(), err)
+	if to.Again {
+		// The store copies in blocks, so a part can be there. Only what it lacks is still to come.
+		_, came, err := h.Traces.CountItems(r.Context(), d.ID, to.Version)
+		if err != nil {
+			return err
+		}
+		limit -= int(came)
 	}
-	added, err := h.counted(r.Context(), d.ID, version)
+	if limit > 0 {
+		if err := spans.AddSpans(r.Context(), h.Tenant, d.ID, to.Version, within(asked, to.At), limit, h.Clock.Now()); err != nil {
+			return traceFault(r.Context(), err)
+		}
+	}
+	added, err := h.counted(r.Context(), d.ID, to.Version)
 	if err != nil {
 		return err
 	}
-	return httpx.JSON(w, http.StatusCreated, map[string]any{"added": added, "version": version})
+	return httpx.JSON(w, http.StatusCreated, map[string]any{"added": added, "version": to.Version})
+}
+
+// within gives the filter with both ends of its time: up to now, and a day long, where it names none.
+func within(f domain.Filter, now time.Time) domain.Filter {
+	if f.To.IsZero() {
+		f.To = now.Add(time.Millisecond)
+	}
+	if f.From.IsZero() {
+		f.From = f.To.Add(-24 * time.Hour)
+	}
+	return f
 }
 
 // eachItem gives every item of a version in the order of the ids, and holds a page of them at a time.

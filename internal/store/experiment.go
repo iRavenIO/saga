@@ -111,7 +111,7 @@ func (s *Experiments) Get(ctx context.Context, id string) (Experiment, error) {
 // Create writes a new experiment on the present version of a dataset, or gives ErrNone when there is no such dataset.
 func (s *Experiments) Create(ctx context.Context, e Experiment) (Experiment, error) {
 	id, now := ids.New("exp"), s.Clock.Now().UnixMilli()
-	if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO saga_experiment (id, name, dataset, dataset_version, target, settings, judges, state, total, made_by, tenant_id, created_at, updated_at)" +
+	if err := makes(ctx, s.DB, id, rq.Stmt{SQL: "INSERT INTO saga_experiment (id, name, dataset, dataset_version, target, settings, judges, state, total, made_by, tenant_id, created_at, updated_at)" +
 		" SELECT ?, ?, id, item_version, ?, ?, ?, 'queued', items, ?, ?, ?, ? FROM saga_dataset WHERE tenant_id = ? AND id = ? ON CONFLICT DO NOTHING",
 		Args: []any{id, e.Name, asText(e.Target), asText(e.Settings), words(e.Judges), e.MadeBy, s.Tenant, now, now, s.Tenant, e.Dataset}}); err != nil {
 		return Experiment{}, err

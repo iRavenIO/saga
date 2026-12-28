@@ -82,7 +82,7 @@ func queriesOn(t *testing.T, s *setup) *reading {
 	t.Helper()
 	i := testkit.NewIssuer(t, s.store, clock.System{})
 	rt := authz.NewRouter(authz.Deps{
-		Limits:       httpx.Limits{Product: "saga", Cache: s.store, Clock: clock.System{}},
+		Limits:       s.limits(t),
 		BaseURL:      i.Base,
 		InstallState: func(context.Context) (string, error) { return "installed", nil },
 		Verifier:     i.Verifier(),

@@ -13,6 +13,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/saga/internal/chq"
 	"github.com/iRavenIO/saga/internal/domain"
 	"github.com/iRavenIO/saga/internal/store"
@@ -172,6 +173,13 @@ func (h *Handlers) getExperiment(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) error {
+	if id, ok := once.Found(r.Context()); ok {
+		e, err := h.Experiments.Get(r.Context(), id)
+		if err != nil {
+			return fault(err, "")
+		}
+		return httpx.JSON(w, http.StatusCreated, showExperiment(e))
+	}
 	var in struct {
 		Name     string             `json:"name"`
 		Dataset  string             `json:"dataset"`

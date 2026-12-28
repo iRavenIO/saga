@@ -2,10 +2,16 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base32"
 	"errors"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/odin/pkg/rq"
 )
 
@@ -118,24 +124,63 @@ func (s *Datasets) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// NextVersion takes the next version of the items for one write. No two writes have the same. One that fails afterwards
-// leaves a version in which nothing changed.
-func (s *Datasets) NextVersion(ctx context.Context, id string) (int64, error) {
-	for range tries {
-		d, err := s.Get(ctx, id)
-		if err != nil {
-			return 0, err
-		}
-		res, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE saga_dataset SET item_version = item_version + 1, updated_at = ? WHERE tenant_id = ? AND id = ? AND item_version = ?",
-			Args: []any{s.Clock.Now().UnixMilli(), s.Tenant, id, d.ItemVersion}})
-		if err != nil {
-			return 0, err
-		}
-		if res[0].RowsAffected == 1 {
-			return d.ItemVersion + 1, nil
-		}
+// writeKept is how long the row of a write stays at least. It is longer than a key lives.
+const writeKept = 48 * time.Hour
+
+// ItemWrite is one write of items to a dataset. Its version is that of no other write.
+type ItemWrite struct {
+	ID      string
+	Version int64
+	At      time.Time
+	// Again says that an earlier run of the same request took the version, and may have written some of the items.
+	Again bool
+}
+
+var itemEnding = base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding)
+
+// Item gives the id of the item at a place of the write. It is the same for each run of the request.
+func (w ItemWrite) Item(place int) string {
+	sum := sha256.Sum256([]byte(w.ID + "/" + strconv.Itoa(place)))
+	_, id, _ := strings.Cut(w.ID, "_")
+	// The time of the write, and 80 bits in place of the random ones.
+	return "dsi_" + id[:10] + itemEnding.EncodeToString(sum[:10])
+}
+
+// NextVersion takes the next version of the items for one write. A request that is repeated with its Idempotency-Key
+// after it broke off gets the write that it had. One that fails for good leaves a version in which something is missing.
+func (s *Datasets) NextVersion(ctx context.Context, dataset string) (ItemWrite, error) {
+	if id, ok := once.Found(ctx); ok {
+		return s.write(ctx, dataset, id, true)
 	}
-	return 0, conflict(0)
+	id, now := ids.New("dsw"), s.Clock.Now().UnixMilli()
+	err := makes(ctx, s.DB, id,
+		rq.Stmt{SQL: "UPDATE saga_dataset SET item_version = item_version + 1, updated_at = ? WHERE tenant_id = ? AND id = ?" +
+			" AND NOT EXISTS (SELECT 1 FROM saga_dataset_write WHERE id = ?)", Args: []any{now, s.Tenant, dataset, id}},
+		rq.Stmt{SQL: "INSERT INTO saga_dataset_write (id, dataset, version, tenant_id, created_at, updated_at)" +
+			" SELECT ?, id, item_version, tenant_id, ?, ? FROM saga_dataset WHERE tenant_id = ? AND id = ? ON CONFLICT (id) DO NOTHING",
+			Args: []any{id, now, now, s.Tenant, dataset}},
+		rq.Stmt{SQL: "DELETE FROM saga_dataset_write WHERE tenant_id = ? AND created_at < ?" +
+			" AND NOT EXISTS (SELECT 1 FROM saga_request_key WHERE made = saga_dataset_write.id)",
+			Args: []any{s.Tenant, now - writeKept.Milliseconds()}})
+	if err != nil {
+		return ItemWrite{}, err
+	}
+	return s.write(ctx, dataset, id, false)
+}
+
+func (s *Datasets) write(ctx context.Context, dataset, id string, again bool) (ItemWrite, error) {
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT version, created_at FROM saga_dataset_write WHERE tenant_id = ? AND dataset = ? AND id = ?",
+		Args: []any{s.Tenant, dataset, id}})
+	if err != nil {
+		return ItemWrite{}, err
+	}
+	if !rows.Next() {
+		return ItemWrite{}, ErrNone
+	}
+	w, made := ItemWrite{ID: id, Again: again}, int64(0)
+	err = rows.Scan(&w.Version, &made)
+	w.At = time.UnixMilli(made).UTC()
+	return w, err
 }
 
 // Counted writes how many items a version has, unless a later version has come.

@@ -80,15 +80,20 @@ func (s *Views) Get(ctx context.Context, person, id string) (View, error) {
 func (s *Views) Create(ctx context.Context, v View) (View, error) {
 	v.ID, v.CreatedAt = ids.New("viw"), s.Clock.Now().UnixMilli()
 	// The count is part of the insert, so that two requests at once cannot both take the last place.
-	res, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO saga_view (id, name, owner, shared, page, filter, tenant_id," +
+	err := makes(ctx, s.DB, v.ID, rq.Stmt{SQL: "INSERT INTO saga_view (id, name, owner, shared, page, filter, tenant_id," +
 		" created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?" +
-		" WHERE (SELECT count(*) FROM saga_view WHERE tenant_id = ? AND owner = ?) < ?",
+		" WHERE (SELECT count(*) FROM saga_view WHERE tenant_id = ? AND owner = ?) < ? ON CONFLICT (id) DO NOTHING",
 		Args: []any{v.ID, v.Name, v.Owner, v.Shared, v.Page, v.Filter, s.Tenant, v.CreatedAt, v.CreatedAt,
 			s.Tenant, v.Owner, MostViews}})
-	if err == nil && res[0].RowsAffected == 0 {
+	if err != nil {
+		return View{}, err
+	}
+	// Read back: a statement that was sent twice says of the second time that it changed nothing.
+	made, err := s.Get(ctx, v.Owner, v.ID)
+	if errors.Is(err, ErrNoView) {
 		err = ErrTooManyViews
 	}
-	return v, err
+	return made, err
 }
 
 // Delete removes a view of this person. Another's view is not removed, whatever the caller knows of it.

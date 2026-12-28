@@ -11,6 +11,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/saga/internal/domain"
 	"github.com/iRavenIO/saga/internal/store"
 )
@@ -161,6 +162,13 @@ func (h *Handlers) getRule(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handlers) createRule(w http.ResponseWriter, r *http.Request) error {
+	if id, ok := once.Found(r.Context()); ok {
+		rule, err := h.Rules.Get(r.Context(), id)
+		if err != nil {
+			return ruleFault(err)
+		}
+		return httpx.JSON(w, http.StatusCreated, showRule(rule))
+	}
 	var in ruleFields
 	if err := decode(r, &in); err != nil {
 		return err

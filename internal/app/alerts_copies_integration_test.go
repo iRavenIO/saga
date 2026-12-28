@@ -28,7 +28,7 @@ type between struct {
 	claiming, saving func()
 }
 
-func once(f *func()) {
+func onlyOnce(f *func()) {
 	if g := *f; g != nil {
 		*f = nil
 		g()
@@ -36,12 +36,12 @@ func once(f *func()) {
 }
 
 func (b *between) Claim(ctx context.Context, holder string, now time.Time, life time.Duration) (int64, bool, error) {
-	once(&b.claiming)
+	onlyOnce(&b.claiming)
 	return b.AlertRules.Claim(ctx, holder, now, life)
 }
 
 func (b *between) Save(ctx context.Context, fence int64, now time.Time, r store.AlertRule, next domain.AlertState, news, data string) (bool, error) {
-	once(&b.saving)
+	onlyOnce(&b.saving)
 	return b.AlertRules.Save(ctx, fence, now, r, next, news, data)
 }
 
@@ -199,7 +199,7 @@ type meddling struct {
 }
 
 func (m *meddling) Now() time.Time {
-	once(&m.then)
+	onlyOnce(&m.then)
 	return m.now
 }
 

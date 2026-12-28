@@ -9,6 +9,7 @@ The tables of Saga. The `.sql` files are built into the program by `settings.go`
 | `0003_alert_state.sql` | what an alert rule's judgements came to, and why it cannot be judged; `saga_lease`; `saga_alert_news`, what is still to be told |
 | `0004_share.sql` | `saga_share`: the links that show one trace, with the hash of each token and who made and ended it |
 | `0005_evals.sql` | `saga_prompt_version.made_with`, by which a version that is sent twice is made once; how far each judge has come |
+| `0007_request_key.sql` | `saga_request_key`: the Idempotency-Keys, with the text of `odin/pkg/once`; `saga_dataset_write`: the version that a write of items took |
 | [`clickhouse/`](clickhouse/README.md) | the tables of the trace store |
 
 ## Use
@@ -25,7 +26,7 @@ The integration tests run this command.
 
 ## Rules
 
-- Every table is `STRICT` and has `tenant_id`, `created_at`, `updated_at`. A table changed with `PATCH` has `version`.
+- Every table is `STRICT` and has `tenant_id`, `created_at`, `updated_at`. `saga_request_key` has none of the three: its text is that of odin. A table changed with `PATCH` has `version`.
 - A released file is not edited, not even its comments: the names of documents in some of them (`41-saga-build.md`) point to papers that are not published. A change is a new, higher-numbered file.
 - A new column always has a default, and a row with that default reads right. A writer always names its columns. So copies of an older version go on writing after a migration.
 

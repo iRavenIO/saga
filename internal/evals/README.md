@@ -30,6 +30,7 @@ The evals service: score configs, review queues, prompts, datasets, judges and e
 - An item of a queue is one person's for 15 minutes. Only that person closes it.
 - A route that gives content is never repeated from the store of answers, and says `no-store`.
 - A call of Saga carries the tag `saga`, and no judge scores a call with it.
+- A route that makes something without a unique name ties the `Idempotency-Key` to it in the same write (`once.Made`), and a repeat after a request that broke off answers with that thing (`once.Found`). Items of a dataset are in the other store: their version and ids are fixed first, and a repeat writes the same ones. Items from traces have the id of their span; a repeat adds only what is missing up to the limit.
 - Work may be done twice, for example when a lock is lost, and comes to the same: a score, a row and an item have the same place each time.
 - A judge moves on only past spans that it handled. When the ceiling is reached it waits until the time that Huginn named.
 - An experiment that is stopped keeps its good rows. `continue` calls only the others.

@@ -10,10 +10,11 @@ Every rqlite statement of Saga.
 | `score_config.go` | list, read, create, change and delete score configs; finds them for a score and holds one while it is written (`Hold`) |
 | `review.go` | review queues and their items: fill, claim, close |
 | `prompt.go` | prompts, their versions and labels |
-| `dataset.go` | datasets and their versions; the items are in the trace store |
+| `dataset.go` | datasets and their versions; the items are in the trace store, and a write of them (`ItemWrite`) has the version and the ids that a repeat uses again |
 | `judge.go` | judges, and how far each has come |
 | `experiment.go` | experiments, their state and progress |
 | `alert_rule.go` | the alert rules, what is still to be told of them, and the lease of the worker that judges them |
+| `once.go` | writes a thing and the Idempotency-Key of its request in one transaction |
 | `share.go` | the links to a trace: make, open by the hash of the token, end, list |
 
 ## Use
