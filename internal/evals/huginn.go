@@ -118,11 +118,12 @@ func (g *Huginn) once(ctx context.Context, c call, body []byte) (out reply, wait
 	r.Header.Set("Authorization", "Bearer "+string(key))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("odin-tag-saga", c.Purpose)
+	// No answer comes from a cache or goes into one: two tries of an item are two answers.
+	r.Header.Set("odin-cache", "no-store")
 	// A judge is sent the text of what it judges. No copy of it is kept: its record holds the facts of the call and
-	// names what was judged, and its answer goes into no cache.
+	// names what was judged.
 	if c.Purpose == "judge" {
 		r.Header.Set("odin-trace", "facts")
-		r.Header.Set("odin-cache", "no-store")
 		for name, value := range map[string]string{"odin-tag-judged_trace": c.Of.Trace, "odin-tag-judged_span": c.Of.Span,
 			"odin-tag-judged_item": c.Of.Item} {
 			if value != "" {
