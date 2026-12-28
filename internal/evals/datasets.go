@@ -38,14 +38,22 @@ type dataset struct {
 	EditVersion int64  `json:"edit_version"`
 
 	HeldOut *domain.Parts `json:"held_out,omitempty"`
-	// Sizes is only in the answer about one dataset, and not while items have no group.
+	// Sizes is only in the answer about one dataset, and not while items have no group. It has the two parts of a dataset
+	// with a held-out part, and else All.
 	Sizes *sizes `json:"sizes,omitempty"`
 }
 
 // sizes is how much the held-out part of a dataset holds and how much the rest.
 type sizes struct {
-	HeldOut chq.Size `json:"held_out"`
-	Rest    chq.Size `json:"rest"`
+	All     *partSize `json:"all,omitempty"`
+	HeldOut *partSize `json:"held_out,omitempty"`
+	Rest    *partSize `json:"rest,omitempty"`
+}
+
+// partSize is how much a part holds, and how much a comparison on it can show.
+type partSize struct {
+	chq.Size
+	Shows shows `json:"shows"`
 }
 
 func showDataset(d store.Dataset) dataset {
@@ -127,18 +135,23 @@ func (h *Handlers) getDataset(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handlers) sizes(ctx context.Context, d store.Dataset) (*sizes, error) {
-	if d.HeldOut == nil {
-		return nil, nil
-	}
 	left, err := h.Traces.Ungrouped(ctx, d.ID, d.ItemVersion)
 	if err != nil || left > 0 {
 		return nil, err
 	}
 	var out sizes
-	if out.HeldOut, err = h.Traces.SizeOf(ctx, d.ID, d.ItemVersion, chq.Pick{In: d.HeldOut}); err != nil {
+	size := func(pick chq.Pick) (*partSize, error) {
+		s, err := h.Traces.SizeOf(ctx, d.ID, d.ItemVersion, pick)
+		return &partSize{s, showsWith(s.Groups)}, err
+	}
+	if d.HeldOut == nil {
+		out.All, err = size(chq.Pick{})
+		return &out, err
+	}
+	if out.HeldOut, err = size(chq.Pick{In: d.HeldOut}); err != nil {
 		return nil, err
 	}
-	out.Rest, err = h.Traces.SizeOf(ctx, d.ID, d.ItemVersion, chq.Pick{Out: d.HeldOut})
+	out.Rest, err = size(chq.Pick{Out: d.HeldOut})
 	return &out, err
 }
 

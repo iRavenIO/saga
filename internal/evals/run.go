@@ -83,7 +83,7 @@ type running struct {
 }
 
 // RunExperiment calls the target for each item that has no row yet, and when a person had it begin or continue also for
-// those whose row has an error. It is called again after the copy died, and goes on where the rows end.
+// those whose row has an error. That a model gave no answer is what the target came to, and is not tried again. It is called again after the copy died, and goes on where the rows end.
 func (h *Handlers) RunExperiment(ctx context.Context, id string) error {
 	if on, err := h.On(ctx); err != nil || !on {
 		return err
@@ -116,7 +116,7 @@ func (h *Handlers) RunExperiment(ctx context.Context, id string) error {
 	}
 	stays := func(item string) bool {
 		row, there := x.begun[item]
-		return there && (row.Error == "" || !asked)
+		return there && (row.Error == "" || row.Error == noAnswer || !asked)
 	}
 	for item, row := range x.begun {
 		if stays(item) {

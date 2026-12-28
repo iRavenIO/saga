@@ -1264,9 +1264,18 @@ paths:
     get:
       summary: Experiments side by side (saga.config.read and saga.traces.read)
       description: >-
-        2 to 5 ids with a comma between them. At most 500 items that differ.
+        Either ids, 2 to 5 with a comma between them, or before and after, 1 to 5 each: the tries of the first version and those
+        of the second. At most 500 items that differ. With before, after, score and better the answer also has a result: whether
+        the difference can be chance, by an exact test on the cases, in a word and in sentences. A case is a group of items. All
+        experiments must be finished and differ in their target alone, else 400 not_comparable with the field. Only scores
+        that a judge of the experiments gave count. A case where one side gave no answer counts as the worst score for that side.
       parameters:
-        - { name: ids, in: query, required: true, schema: { type: string } }
+        - { name: ids, in: query, required: false, schema: { type: string } }
+        - { name: before, in: query, required: false, schema: { type: string } }
+        - { name: after, in: query, required: false, schema: { type: string } }
+        - { name: score, in: query, required: false, schema: { type: string }, description: the id of the score config that counts }
+        - { name: better, in: query, required: false, schema: { type: string, enum: [higher, lower] }, description: which side of the score is good; required with score }
+        - { name: by, in: query, required: false, schema: { type: string }, description: the judge whose scores count; required when more than one gives the config }
       responses:
         "200":
           description: the answer
@@ -1314,6 +1323,8 @@ paths:
   /saga/v1/experiments/{id}/continue:
     post:
       summary: Lets an experiment go on; good rows stay (saga.evals.write)
+      description: >-
+        Failed calls are made again. An item to which the model gave no answer is finished and is not asked again.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -2265,17 +2276,38 @@ components:
         take: { type: array, minItems: 1, maxItems: 10, uniqueItems: true, items: { type: integer, minimum: 0, maximum: 9 } }
     PartSize:
       type: object
-      required: [items, groups]
+      required: [items, groups, shows]
       additionalProperties: false
       properties:
         items: { type: integer }
         groups: { type: integer }
+        shows: { $ref: "#/components/schemas/Shows" }
+    Shows:
+      type: object
+      required: [rows, sentences]
+      additionalProperties: false
+      description: >-
+        How often a comparison on so many cases ends as better when the second version is much better, worked out by
+        tools/enough. The rows are those of the largest number of cases that the part has, for one try a case and for two.
+      properties:
+        rows:
+          type: array
+          items:
+            type: object
+            required: [cases, tries, from_7_to_9, from_6_to_8]
+            additionalProperties: false
+            properties:
+              cases: { type: integer }
+              tries: { type: integer }
+              from_7_to_9: { type: number, description: the share when good answers rise from 7 to 9 in 10 }
+              from_6_to_8: { type: number }
+        sentences: { type: array, items: { type: string } }
     DatasetSizes:
       type: object
-      required: [held_out, rest]
       additionalProperties: false
-      description: Only in the answer about one dataset with a held-out part, and not while items have no group.
+      description: Only in the answer about one dataset, and not while items have no group. all stands there without a held-out part, the others with one.
       properties:
+        all: { $ref: "#/components/schemas/PartSize" }
         held_out: { $ref: "#/components/schemas/PartSize" }
         rest: { $ref: "#/components/schemas/PartSize" }
     DatasetList:
@@ -2549,3 +2581,29 @@ components:
         experiments: { type: array, items: { $ref: "#/components/schemas/ExperimentSide" } }
         differ: { type: array, items: { $ref: "#/components/schemas/ExperimentDiffers" } }
         truncated: { type: boolean }
+        result: { $ref: "#/components/schemas/ComparisonResult" }
+        before: { $ref: "#/components/schemas/ComparisonSide" }
+        after: { $ref: "#/components/schemas/ComparisonSide" }
+    ComparisonSide:
+      type: object
+      required: [experiments, answer_chars, credits]
+      additionalProperties: false
+      properties:
+        experiments: { type: array, items: { type: string } }
+        answer_chars: { type: number, description: the mean length of the answers in characters }
+        credits: { type: integer }
+    ComparisonResult:
+      type: object
+      required: [result, bar, source, cases, higher, lower, same, left_out, one_in, sentences]
+      additionalProperties: false
+      properties:
+        result: { type: string, enum: [better, worse, not_shown, too_few] }
+        bar: { type: integer, description: a result needs a share of 1 in this many or less }
+        source: { type: string, enum: [judge_unchecked, check], description: what the counted score comes from }
+        cases: { type: integer }
+        higher: { type: integer, description: cases on which the second version scored higher }
+        lower: { type: integer }
+        same: { type: integer }
+        left_out: { type: integer }
+        one_in: { type: integer, description: if both versions were equally good a result this far to one side or the other would come up 1 time in this many }
+        sentences: { type: array, items: { type: string } }

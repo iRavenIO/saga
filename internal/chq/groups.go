@@ -115,3 +115,75 @@ func (s Spans) SetGroups(ctx context.Context, tenant string, items []Grouped) er
 	}
 	return s.mutate(ctx, "dataset_item", "groups", commands, nil, nil)
 }
+
+// OwnScore is a score that a judge of an experiment gave to one of its traces.
+type OwnScore struct {
+	Trace, Judge string
+	Value        float64
+}
+
+func (r *Reader) tracesIn(a *args, experiments []string) string {
+	return "trace IN (SELECT trace FROM {saga}.experiment_row FINAL WHERE tenant = " + a.text(r.Tenant) + " AND experiment IN " + a.list(experiments) + " AND trace != '')"
+}
+
+// OwnScores gives the scores of one config that these judges gave to the calls of these experiments. What a person or a
+// program wrote on the same traces is not among them.
+func (r *Reader) OwnScores(ctx context.Context, experiments []string, config string, judges []string) ([]OwnScore, error) {
+	var a args
+	var out []OwnScore
+	q := "SELECT trace, judge, argMax(value_number, (at, id)) FROM {saga}.score FINAL WHERE tenant = " + a.text(r.Tenant) + " AND removed = 0 AND span = '' AND source = 'judge'" +
+		" AND config = " + a.text(config) + " AND has(" + a.list(judges) + ", judge) AND " + r.tracesIn(&a, experiments) + " GROUP BY trace, judge"
+	err := r.each(ctx, q, a, func(rows driver.Rows) error {
+		var s OwnScore
+		err := rows.Scan(&s.Trace, &s.Judge, &s.Value)
+		out = append(out, s)
+		return err
+	})
+	return out, err
+}
+
+// Outcome is what an item came to in an experiment: a call that can have a score, or an error.
+type Outcome struct{ Trace, Error string }
+
+// Outcomes gives, for each experiment, what each of its items came to.
+func (r *Reader) Outcomes(ctx context.Context, experiments []string) (map[string]map[string]Outcome, error) {
+	var a args
+	out := map[string]map[string]Outcome{}
+	err := r.each(ctx, "SELECT experiment, item, trace, error FROM {saga}.experiment_row FINAL WHERE tenant = "+a.text(r.Tenant)+" AND experiment IN "+a.list(experiments), a,
+		func(rows driver.Rows) error {
+			var experiment, item string
+			var o Outcome
+			if err := rows.Scan(&experiment, &item, &o.Trace, &o.Error); err != nil {
+				return err
+			}
+			if out[experiment] == nil {
+				out[experiment] = map[string]Outcome{}
+			}
+			out[experiment][item] = o
+			return nil
+		})
+	return out, err
+}
+
+// GroupsOf gives the groups of the items that these experiments on a dataset ran.
+func (r *Reader) GroupsOf(ctx context.Context, dataset string, experiments []string) (map[string]string, error) {
+	var a args
+	out := map[string]string{}
+	q := "SELECT item, item_group FROM {saga}.dataset_item FINAL WHERE tenant = " + a.text(r.Tenant) + " AND dataset = " + a.text(dataset) +
+		" AND item IN (SELECT item FROM {saga}.experiment_row FINAL WHERE tenant = " + a.text(r.Tenant) + " AND experiment IN " + a.list(experiments) + ")"
+	err := r.each(ctx, q, a, func(rows driver.Rows) error {
+		var item, group string
+		err := rows.Scan(&item, &group)
+		out[item] = group
+		return err
+	})
+	return out, err
+}
+
+// AnswerChars gives the mean length of the answers of these experiments in characters, and 0 without any.
+func (r *Reader) AnswerChars(ctx context.Context, experiments []string) (chars float64, err error) {
+	var a args
+	q := "SELECT if(count() = 0, 0, avg(lengthUTF8(output))) FROM {saga}.experiment_row FINAL WHERE tenant = " + a.text(r.Tenant) + " AND experiment IN " + a.list(experiments) + " AND error = ''"
+	err = r.each(ctx, q, a, func(rows driver.Rows) error { return rows.Scan(&chars) })
+	return chars, err
+}
