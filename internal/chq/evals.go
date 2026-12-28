@@ -212,20 +212,20 @@ func (p Pick) Has(dataset, group string) bool {
 }
 
 func (p Pick) where() string {
-	in := func(p *domain.Parts) string {
+	part := func(p *domain.Parts, in string) string {
 		take := make([]string, len(p.Take))
 		for i, n := range p.Take {
 			take[i] = strconv.Itoa(n)
 		}
 		// domain.PartOf in the words of the store. It reads the bytes from the lowest on.
-		return " (reinterpretAsUInt64(reverse(substring(SHA256(concat(dataset, '\\n', item_group)), 1, 8))) % " + strconv.Itoa(p.Of) + ") IN (" + strings.Join(take, ", ") + ")"
+		return " (reinterpretAsUInt64(reverse(substring(SHA256(concat(dataset, '\\n', item_group)), 1, 8))) % " + strconv.Itoa(p.Of) + ")" + in + "(" + strings.Join(take, ", ") + ")"
 	}
 	out := ""
 	if p.In != nil {
-		out += " AND (item_group = '' OR" + in(p.In) + ")"
+		out += " AND (item_group = '' OR" + part(p.In, " IN ") + ")"
 	}
 	if p.Out != nil {
-		out += " AND (item_group = '' OR NOT" + in(p.Out) + ")"
+		out += " AND (item_group = '' OR" + part(p.Out, " NOT IN ") + ")" // the store reads NOT (x) IN (y) as not(x) IN (y)
 	}
 	return out
 }
