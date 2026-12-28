@@ -115,7 +115,7 @@ func TestInstances_TwoNamesNeverSeeEachOther(t *testing.T) {
 		require.Len(t, tree.Spans, 1)
 		require.Equal(t, "of "+s.name.String(), tree.Spans[0].Name)
 		require.Len(t, tree.Scores, 1-i)
-		items, _, err := s.reader.CountItems(t.Context(), "dts", 1)
+		items, _, err := s.reader.CountItems(t.Context(), "dts", 1, chq.Pick{})
 		require.NoError(t, err)
 		require.EqualValues(t, 1-i, items)
 	}

@@ -87,6 +87,7 @@ func (h *Handlers) Run(ctx context.Context, ready func() bool) {
 	defer minute.Stop()
 	defer look.Stop()
 	defer h.work.all.Wait()
+	began := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -97,21 +98,29 @@ func (h *Handlers) Run(ctx context.Context, ready func() bool) {
 			}
 		case <-look.C:
 			if ready() {
+				if !began {
+					began = true
+					h.begin(ctx, "item_groups", "item_groups", h.FillGroups)
+				}
 				failed(ctx, "experiments", h.Look(ctx))
 			}
 		}
 	}
 }
 
+// begin does something beside the rest, and nothing when another copy does it.
+func (h *Handlers) begin(ctx context.Context, name string, what logx.Word, do func(context.Context) error) {
+	h.work.all.Go(func() {
+		failed(ctx, what, h.alone(ctx, name, func(ctx context.Context) { failed(ctx, what, do(ctx)) }))
+	})
+}
+
 // Minute begins what is done each minute. What still runs from the minute before is not begun again: its lock is taken.
 func (h *Handlers) Minute(ctx context.Context) {
-	one := func(name string, what logx.Word, do func(context.Context) error) {
-		h.work.all.Go(func() {
-			failed(ctx, what, h.alone(ctx, name, func(ctx context.Context) { failed(ctx, what, do(ctx)) }))
-		})
-	}
+	one := func(name string, what logx.Word, do func(context.Context) error) { h.begin(ctx, name, what, do) }
 	one("prompts", "prompts", h.PublishPrompts)
 	one("review_queues", "review_queues", h.FillQueues)
+	one("item_groups", "item_groups", h.FillGroups)
 	one("budget", "budget", h.budgetAgain)
 	on, err := h.On(ctx)
 	if err != nil || !on {

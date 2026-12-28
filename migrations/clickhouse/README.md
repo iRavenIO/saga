@@ -15,6 +15,7 @@ The tables of the trace store. `{saga}`, `{huginn}` and `{odin}` stand for the d
 | `0009_evals.sql` | `dataset_item.added`, the version an item came with; an index over `written_at` on `span` and `trace`, for judges and review queues |
 | `0010_media.sql` | an index over `media` on `span`, for the traces that show a file |
 | `0011_dashboards.sql` | `span_facts` shows each span once; the bounds of the user for Grafana |
+| `0012_item_group.sql` | `dataset_item.item_group`, by which a dataset is cut into parts; the evals service fills it in for the items from before |
 
 Statements in a file are parted by `-- +next`.
 

@@ -48,6 +48,9 @@ var errOff = errors.New("evals: Huginn is not part of the installation")
 // errRow says that the trace store does not take the rows of an experiment.
 var errRow = errors.New("evals: a row of the experiment was not written")
 
+// errGroups says that items of the dataset have no group yet.
+var errGroups = errors.New("evals: items of the dataset have no group yet")
+
 type judging struct {
 	store.Judge
 	config store.ScoreConfig
@@ -65,6 +68,7 @@ type running struct {
 	e      store.Experiment
 	kind   string
 	prompt string
+	pick   chq.Pick
 	judges []judging
 	spans  rowStore
 	// has stands for the question whether an item is still there, in a test.
@@ -88,11 +92,16 @@ func (h *Handlers) RunExperiment(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	// An item without a group would fall into some part, also into the wrong one. The experiment stays as it is until a later
+	// look finds the groups filled in.
+	if left, err := h.Traces.Ungrouped(ctx, e.Dataset, e.DatasetVersion); err != nil || left > 0 {
+		return cmp.Or(err, errGroups)
+	}
 	asked := e.State == store.Queued
 	if ok, err := h.Experiments.Turn(ctx, id, store.Running, store.Queued, store.Running); err != nil || !ok {
 		return err
 	}
-	x := &running{h: h, e: e}
+	x := &running{h: h, e: e, pick: chq.Pick{In: e.Parts, Out: e.Leaves}}
 	if err := x.prepare(ctx); err != nil {
 		switch {
 		case errors.Is(err, store.ErrNone):
@@ -117,7 +126,7 @@ func (h *Handlers) RunExperiment(ctx context.Context, id string) error {
 			}
 		}
 	}
-	if x.total, _, err = h.Traces.CountItems(ctx, e.Dataset, e.DatasetVersion); err != nil {
+	if x.total, _, err = h.Traces.CountItems(ctx, e.Dataset, e.DatasetVersion, x.pick); err != nil {
 		return err
 	}
 	if err := h.Experiments.Count(ctx, id, x.total, x.done, x.fails, 0); err != nil {
@@ -126,9 +135,13 @@ func (h *Handlers) RunExperiment(ctx context.Context, id string) error {
 
 	places := make(chan struct{}, max(h.Parallel(), 1))
 	var all sync.WaitGroup
-	err = h.eachItem(ctx, e.Dataset, e.DatasetVersion, func(i chq.Item) error {
+	err = h.eachItem(ctx, e.Dataset, e.DatasetVersion, x.pick, func(i chq.Item) error {
 		if stays(i.ID) {
 			return nil
+		}
+		// An older copy that removes an item meanwhile writes it again without its group.
+		if !x.pick.Has(e.Dataset, i.Group) {
+			return errGroups
 		}
 		if x.skips(i) {
 			x.mu.Lock()

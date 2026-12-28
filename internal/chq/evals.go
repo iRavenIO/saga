@@ -197,6 +197,37 @@ type Item struct {
 	Input, Expected, Meta string
 	FromTrace, FromSpan   string
 	AddedAt               time.Time
+	// Group is domain.Group, and empty in a row from before the groups until FillGroups has been there.
+	Group string
+}
+
+// Pick selects items by the part of their group: those in In, and those not in Out. The zero value takes all. An item
+// that has no group is selected too, so that whoever reads it sees that its part is not known: it is never left out unseen.
+type Pick struct{ In, Out *domain.Parts }
+
+// Has tells whether an item of this group is really one of the pick. Whoever uses items of a pick asks it for each: an item
+// without a group is given too, and its group can come between two statements.
+func (p Pick) Has(dataset, group string) bool {
+	return group != "" && (p.In == nil || p.In.Has(dataset, group)) && (p.Out == nil || !p.Out.Has(dataset, group))
+}
+
+func (p Pick) where() string {
+	in := func(p *domain.Parts) string {
+		take := make([]string, len(p.Take))
+		for i, n := range p.Take {
+			take[i] = strconv.Itoa(n)
+		}
+		// domain.PartOf in the words of the store. It reads the bytes from the lowest on.
+		return " (reinterpretAsUInt64(reverse(substring(SHA256(concat(dataset, '\\n', item_group)), 1, 8))) % " + strconv.Itoa(p.Of) + ") IN (" + strings.Join(take, ", ") + ")"
+	}
+	out := ""
+	if p.In != nil {
+		out += " AND (item_group = '' OR" + in(p.In) + ")"
+	}
+	if p.Out != nil {
+		out += " AND (item_group = '' OR NOT" + in(p.Out) + ")"
+	}
+	return out
 }
 
 // inVersion is the condition of the items of a version. The row of an item is the last one written: a removed one has the
@@ -206,13 +237,13 @@ func (r *Reader) inVersion(a *args, dataset string, version int64) string {
 	return "tenant = " + a.text(r.Tenant) + " AND dataset = " + a.text(dataset) + " AND added <= " + v + " AND (removed_at IS NULL OR version > " + v + ")"
 }
 
-// Items gives items of a version of a dataset in the order of their ids, after one of them, at most limit and at most
+// Items gives the picked items of a version of a dataset in the order of their ids, after one of them, at most limit and at most
 // MostContent bytes, but at least one. more says that others follow.
-func (r *Reader) Items(ctx context.Context, dataset string, version int64, after string, limit int) (items []Item, more bool, err error) {
+func (r *Reader) Items(ctx context.Context, dataset string, version int64, pick Pick, after string, limit int) (items []Item, more bool, err error) {
 	var a args
 	var fit []string
 	var room uint64 = MostContent
-	q := "SELECT item, length(input) + length(expected) + length(meta) FROM {saga}.dataset_item FINAL WHERE " + r.inVersion(&a, dataset, version) +
+	q := "SELECT item, length(input) + length(expected) + length(meta) FROM {saga}.dataset_item FINAL WHERE " + r.inVersion(&a, dataset, version) + pick.where() +
 		" AND item > " + a.text(after) + " ORDER BY item LIMIT " + a.number(uint64(limit)+1)
 	err = r.each(ctx, q, a, func(rows driver.Rows) error {
 		var id string
@@ -233,21 +264,21 @@ func (r *Reader) Items(ctx context.Context, dataset string, version int64, after
 		return items, false, err
 	}
 	a = nil
-	q = "SELECT item, added, input, expected, meta, from_trace, from_span, added_at FROM {saga}.dataset_item FINAL WHERE " + r.inVersion(&a, dataset, version) +
+	q = "SELECT item, added, input, expected, meta, from_trace, from_span, added_at, item_group FROM {saga}.dataset_item FINAL WHERE " + r.inVersion(&a, dataset, version) +
 		" AND item IN " + a.list(fit) + " ORDER BY item"
 	err = r.each(ctx, q, a, func(rows driver.Rows) error {
 		var i Item
-		err := rows.Scan(&i.ID, &i.Version, &i.Input, &i.Expected, &i.Meta, &i.FromTrace, &i.FromSpan, &i.AddedAt)
+		err := rows.Scan(&i.ID, &i.Version, &i.Input, &i.Expected, &i.Meta, &i.FromTrace, &i.FromSpan, &i.AddedAt, &i.Group)
 		items = append(items, i)
 		return err
 	})
 	return items, more, err
 }
 
-// CountItems counts the items of a version of a dataset, and those of them that came with it.
-func (r *Reader) CountItems(ctx context.Context, dataset string, version int64) (all, came int64, err error) {
+// CountItems counts the picked items of a version of a dataset, and those of them that came with it.
+func (r *Reader) CountItems(ctx context.Context, dataset string, version int64, pick Pick) (all, came int64, err error) {
 	var a args
-	q := "SELECT toInt64(count()), toInt64(countIf(added = " + a.number(uint64(version)) + ")) FROM {saga}.dataset_item FINAL WHERE " + r.inVersion(&a, dataset, version)
+	q := "SELECT toInt64(count()), toInt64(countIf(added = " + a.number(uint64(version)) + ")) FROM {saga}.dataset_item FINAL WHERE " + r.inVersion(&a, dataset, version) + pick.where()
 	err = r.each(ctx, q, a, func(rows driver.Rows) error { return rows.Scan(&all, &came) })
 	return all, came, err
 }
@@ -301,13 +332,13 @@ func (r *Reader) FromTraces(ctx context.Context, dataset string, items []string)
 	return out, err
 }
 
-var itemInto = []string{"tenant", "dataset", "item", "version", "input", "expected", "meta", "from_trace", "from_span", "added_at", "removed_at", "added"}
+var itemInto = []string{"tenant", "dataset", "item", "version", "input", "expected", "meta", "from_trace", "from_span", "added_at", "removed_at", "added", "item_group"}
 
 // AddItems writes new items of a dataset, all with this version.
 func (s Spans) AddItems(ctx context.Context, tenant, dataset string, version int64, items []Item) error {
 	rows := make([][]any, len(items))
 	for i, v := range items {
-		rows[i] = []any{tenant, dataset, v.ID, uint32(version), v.Input, v.Expected, v.Meta, v.FromTrace, v.FromSpan, v.AddedAt, nil, uint32(version)}
+		rows[i] = []any{tenant, dataset, v.ID, uint32(version), v.Input, v.Expected, v.Meta, v.FromTrace, v.FromSpan, v.AddedAt, nil, uint32(version), v.Group}
 	}
 	return s.Conn.InsertInto(ctx, s.table("dataset_item"), itemInto, rows)
 }
@@ -315,22 +346,33 @@ func (s Spans) AddItems(ctx context.Context, tenant, dataset string, version int
 // RemoveItem writes an item again as one that this version took away. The versions before it still have it.
 func (s Spans) RemoveItem(ctx context.Context, tenant, dataset, item string, version int64, now time.Time) error {
 	return s.exec(ctx, "INSERT INTO {saga}.dataset_item ("+strings.Join(itemInto, ", ")+") SELECT tenant, dataset, item, toUInt32(?), input, expected, meta,"+
-		" from_trace, from_span, added_at, fromUnixTimestamp64Milli(?), added FROM {saga}.dataset_item FINAL"+
+		" from_trace, from_span, added_at, fromUnixTimestamp64Milli(?), added, item_group FROM {saga}.dataset_item FINAL"+
 		" WHERE tenant = ? AND dataset = ? AND item = ? AND removed_at IS NULL AND version < ?", version, now.UnixMilli(), tenant, dataset, item, version)
 }
 
+// whoOf gives, for each trace of a span condition, its session and its user by the rules of traceRows.
+const whoOf = "SELECT trace, argMinIf(user, (written_at, span), user != '') AS u, argMinIf(session, (parent != '', at, span), session != '') AS s FROM {saga}.span FINAL WHERE "
+
 // AddSpans puts the calls that pass the filter into a dataset. The store copies the content from table to table: it never
 // comes here. A span that is an item already stays as it is, so that the older versions stay what they were. One that came
-// with this version is not taken again either, also when somebody has removed it since.
+// with this version is not taken again either, also when somebody has removed it since. A call of Saga itself, which
+// carries the tag saga, is no case. The group is domain.Group in the words of the store. A call that was stored while the
+// statement ran can lack its trace there: it gets no group, and FillGroups gives it one.
 func (s Spans) AddSpans(ctx context.Context, tenant, dataset string, version int64, f domain.Filter, limit int, now time.Time) error {
 	var a args
-	to := "INSERT INTO {saga}.dataset_item (" + strings.Join(itemInto, ", ") + ") SELECT tenant, " + a.text(dataset) +
-		", concat('dsi_', leftPad(lower(hex(cityHash64(trace, span))), 26, '0')) AS id, toUInt32(" + a.number(uint64(version)) + "), input, output, '{}', trace, span, " +
-		a.instant(now) + ", NULL, toUInt32(" + a.number(uint64(version)) + ")"
-	q := to + " FROM {saga}.span FINAL WHERE " + whereSpan(&a, tenant, now, f) + " AND kind = 'call' AND input != '' AND content_until > " + a.instant(now) +
-		" AND id NOT IN (SELECT item FROM {saga}.dataset_item FINAL WHERE tenant = " + a.text(tenant) + " AND dataset = " + a.text(dataset) +
-		" AND (removed_at IS NULL OR added = " + a.number(uint64(version)) + "))" +
-		" ORDER BY at DESC, trace, span LIMIT " + a.number(uint64(limit))
+	set, v := a.text(dataset), a.number(uint64(version))
+	calls := func() string {
+		return whereSpan(&a, tenant, now, f) + " AND kind = 'call' AND NOT mapContains(tags, 'saga') AND input != '' AND content_until > " + a.instant(now)
+	}
+	q := "INSERT INTO {saga}.dataset_item (" + strings.Join(itemInto, ", ") + ") SELECT c.tenant, " + set + ", c.id, toUInt32(" + v + "), c.input, c.output, '{}', c.trace, c.span, " +
+		a.instant(now) + ", NULL, toUInt32(" + v + "), if(w.trace = '', '', lower(hex(substring(SHA256(concat(" + set +
+		", '\\n', if(w.s != '', 'session', 'trace'), '\\n', w.u, '\\n', if(w.s != '', w.s, c.trace), '\\n')), 1, 16))))" +
+		" FROM (SELECT tenant, trace, span, input, output, concat('dsi_', leftPad(lower(hex(cityHash64(trace, span))), 26, '0')) AS id" +
+		" FROM {saga}.span FINAL WHERE " + calls() +
+		" AND id NOT IN (SELECT item FROM {saga}.dataset_item FINAL WHERE tenant = " + a.text(tenant) + " AND dataset = " + set +
+		" AND (removed_at IS NULL OR added = " + v + "))" +
+		" ORDER BY at DESC, trace, span LIMIT " + a.number(uint64(limit)) + ") AS c" +
+		" LEFT JOIN (" + whoOf + "tenant = " + a.text(tenant) + " AND trace IN (SELECT trace FROM {saga}.span FINAL WHERE " + calls() + ") GROUP BY trace) AS w ON w.trace = c.trace"
 	l := ReadLimits
 	return s.exec(clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"max_execution_time": l.Time.Seconds(),
 		"max_rows_to_read": l.Rows, "max_memory_usage": l.Memory, "read_overflow_mode": "throw", "timeout_overflow_mode": "throw"})), q, a...)

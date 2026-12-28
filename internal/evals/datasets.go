@@ -2,6 +2,7 @@ package evals
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,10 +36,20 @@ type dataset struct {
 	Version     int64  `json:"version"`
 	Items       int64  `json:"items"`
 	EditVersion int64  `json:"edit_version"`
+
+	HeldOut *domain.Parts `json:"held_out,omitempty"`
+	// Sizes is only in the answer about one dataset, and not while items have no group.
+	Sizes *sizes `json:"sizes,omitempty"`
+}
+
+// sizes is how much the held-out part of a dataset holds and how much the rest.
+type sizes struct {
+	HeldOut chq.Size `json:"held_out"`
+	Rest    chq.Size `json:"rest"`
 }
 
 func showDataset(d store.Dataset) dataset {
-	return dataset{d.ID, d.Name, d.Description, d.ItemVersion, d.Items, d.Version}
+	return dataset{ID: d.ID, Name: d.Name, Description: d.Description, Version: d.ItemVersion, Items: d.Items, EditVersion: d.Version, HeldOut: d.HeldOut}
 }
 
 type datasetItem struct {
@@ -50,6 +61,7 @@ type datasetItem struct {
 	FromTrace string          `json:"from_trace"`
 	FromSpan  string          `json:"from_span"`
 	AddedAt   time.Time       `json:"added_at"`
+	Group     string          `json:"group"`
 }
 
 // shown is a side of an item in an answer: an object or a list as it is, and everything else as a text.
@@ -76,7 +88,7 @@ func kept(raw json.RawMessage) (string, bool) {
 }
 
 func showDatasetItem(i chq.Item) datasetItem {
-	return datasetItem{i.ID, i.Version, shown(i.Input), shown(i.Expected), json.RawMessage(i.Meta), i.FromTrace, i.FromSpan, i.AddedAt}
+	return datasetItem{i.ID, i.Version, shown(i.Input), shown(i.Expected), json.RawMessage(i.Meta), i.FromTrace, i.FromSpan, i.AddedAt, i.Group}
 }
 
 func datasetFault(err error) error { return fault(err, "datasets") }
@@ -107,10 +119,33 @@ func (h *Handlers) getDataset(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return httpx.JSON(w, http.StatusOK, showDataset(d))
+	out := showDataset(d)
+	if out.Sizes, err = h.sizes(r.Context(), d); err != nil {
+		return err
+	}
+	return httpx.JSON(w, http.StatusOK, out)
 }
 
-func checkDataset(name, description string) error {
+func (h *Handlers) sizes(ctx context.Context, d store.Dataset) (*sizes, error) {
+	if d.HeldOut == nil {
+		return nil, nil
+	}
+	left, err := h.Traces.Ungrouped(ctx, d.ID, d.ItemVersion)
+	if err != nil || left > 0 {
+		return nil, err
+	}
+	var out sizes
+	if out.HeldOut, err = h.Traces.SizeOf(ctx, d.ID, d.ItemVersion, chq.Pick{In: d.HeldOut}); err != nil {
+		return nil, err
+	}
+	out.Rest, err = h.Traces.SizeOf(ctx, d.ID, d.ItemVersion, chq.Pick{Out: d.HeldOut})
+	return &out, err
+}
+
+func checkDataset(name, description string, held *domain.Parts) error {
+	if held != nil && !held.Valid() {
+		return httpx.Invalid("held_out")
+	}
 	if !okName(name, mostName) {
 		return httpx.Invalid("name")
 	}
@@ -124,14 +159,16 @@ func (h *Handlers) createDataset(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`
+
+		HeldOut *domain.Parts `json:"held_out"`
 	}
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	if err := checkDataset(in.Name, in.Description); err != nil {
+	if err := checkDataset(in.Name, in.Description, in.HeldOut); err != nil {
 		return err
 	}
-	d, err := h.Datasets.Create(r.Context(), in.Name, in.Description)
+	d, err := h.Datasets.Create(r.Context(), in.Name, in.Description, in.HeldOut)
 	if err != nil {
 		return datasetFault(err)
 	}
@@ -147,6 +184,8 @@ func (h *Handlers) changeDataset(w http.ResponseWriter, r *http.Request) error {
 		Version     *int64  `json:"version"`
 		Name        *string `json:"name"`
 		Description *string `json:"description"`
+
+		HeldOut *domain.Parts `json:"held_out"`
 	}
 	if err := decode(r, &in); err != nil {
 		return err
@@ -157,12 +196,35 @@ func (h *Handlers) changeDataset(w http.ResponseWriter, r *http.Request) error {
 	d, err := h.Datasets.Change(r.Context(), id, *in.Version, func(d *store.Dataset) error {
 		set(&d.Name, in.Name)
 		set(&d.Description, in.Description)
-		return checkDataset(d.Name, d.Description)
+		held := cmp.Or(in.HeldOut, d.HeldOut)
+		if err := checkDataset(d.Name, d.Description, held); err != nil {
+			return err
+		}
+		return holdOut(d, held)
 	})
 	if err != nil {
 		return datasetFault(err)
 	}
 	return httpx.JSON(w, http.StatusOK, showDataset(d))
+}
+
+// holdOut names the held-out part of a dataset, once and only while nothing of it was seen.
+func holdOut(d *store.Dataset, held *domain.Parts) error {
+	switch {
+	case held == nil:
+		return nil
+	case d.HeldOut != nil && d.HeldOut.Text() == held.Text():
+		return nil
+	case d.HeldOut != nil:
+		return errs.New("held_out_fixed")
+	}
+	if seen, err := d.Seen(*held); err != nil {
+		return err
+	} else if seen {
+		return errs.New("held_out_seen")
+	}
+	d.HeldOut = held
+	return nil
 }
 
 func (h *Handlers) deleteDataset(w http.ResponseWriter, r *http.Request) error {
@@ -214,17 +276,48 @@ func (h *Handlers) listItems(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	items, more, err := h.Traces.Items(r.Context(), d.ID, version, after, page.Limit)
+	pick, err := picked(r)
+	if err != nil {
+		return err
+	}
+	items, more, err := h.Traces.Items(r.Context(), d.ID, version, pick, after, page.Limit)
 	if err != nil {
 		return err
 	}
 	out := make([]datasetItem, len(items))
 	for i, v := range items {
+		if pick.In != nil && !pick.Has(d.ID, v.Group) {
+			return errs.New("groups_not_ready")
+		}
 		out[i] = showDatasetItem(v)
 	}
 	h.Record.Open(r.Context(), credential.From(r.Context()), from(items)...)
 	w.Header().Set("Cache-Control", "private, no-store")
 	return httpx.JSON(w, http.StatusOK, map[string]any{"items": out, "version": version, "next_cursor": cursorAfter(more, func() string { return items[len(items)-1].ID })})
+}
+
+// picked reads the parameters of and take, which come together.
+func picked(r *http.Request) (chq.Pick, error) {
+	q := r.URL.Query()
+	if !q.Has("of") && !q.Has("take") {
+		return chq.Pick{}, nil
+	}
+	var p domain.Parts
+	var err error
+	if p.Of, err = strconv.Atoi(q.Get("of")); err != nil {
+		return chq.Pick{}, httpx.Invalid("of")
+	}
+	for _, s := range strings.Split(q.Get("take"), ",") {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return chq.Pick{}, httpx.Invalid("take")
+		}
+		p.Take = append(p.Take, n)
+	}
+	if !p.Valid() {
+		return chq.Pick{}, httpx.Invalid("take")
+	}
+	return chq.Pick{In: &p}, nil
 }
 
 // itemCursor is the item after which a page begins.
@@ -257,7 +350,7 @@ const countTries = 10
 // after it has its items too, and may have been counted before they were there. Two who count at once can write in the
 // wrong order, so each looks again until what is written is what it counts.
 func (h *Handlers) counted(ctx context.Context, id string, version int64) (int64, error) {
-	_, came, err := h.Traces.CountItems(ctx, id, version)
+	_, came, err := h.Traces.CountItems(ctx, id, version, chq.Pick{})
 	if err != nil {
 		return 0, err
 	}
@@ -266,7 +359,7 @@ func (h *Handlers) counted(ctx context.Context, id string, version int64) (int64
 		if err != nil {
 			return 0, datasetFault(err)
 		}
-		all, _, err := h.Traces.CountItems(ctx, id, d.ItemVersion)
+		all, _, err := h.Traces.CountItems(ctx, id, d.ItemVersion, chq.Pick{})
 		if err != nil {
 			return 0, err
 		}
@@ -290,6 +383,7 @@ func (h *Handlers) addItems(w http.ResponseWriter, r *http.Request) error {
 			Input    json.RawMessage `json:"input"`
 			Expected json.RawMessage `json:"expected"`
 			Meta     json.RawMessage `json:"meta"`
+			Group    *string         `json:"group"`
 		} `json:"items"`
 	}
 	if err := httpx.Decode(r, &in, mostItemBytes); err != nil {
@@ -317,6 +411,10 @@ func (h *Handlers) addItems(w http.ResponseWriter, r *http.Request) error {
 			}
 			item.Meta = string(v.Meta)
 		}
+		if v.Group != nil && !okName(*v.Group, mostName) {
+			return wrong("group")
+		}
+		item.Group = groupOf(d.ID, v.Group, item.Input)
 		items[i] = item
 	}
 	spans, err := h.Write(r.Context())
@@ -421,7 +519,7 @@ func (h *Handlers) addSpans(w http.ResponseWriter, r *http.Request) error {
 	}
 	if to.Again {
 		// The store copies in blocks, so a part can be there. Only what it lacks is still to come.
-		_, came, err := h.Traces.CountItems(r.Context(), d.ID, to.Version)
+		_, came, err := h.Traces.CountItems(r.Context(), d.ID, to.Version, chq.Pick{})
 		if err != nil {
 			return err
 		}
@@ -450,12 +548,12 @@ func within(f domain.Filter, now time.Time) domain.Filter {
 	return f
 }
 
-// eachItem gives every item of a version in the order of the ids, and holds a page of them at a time.
-func (h *Handlers) eachItem(ctx context.Context, id string, version int64, each func(chq.Item) error) error {
+// eachItem gives every picked item of a version in the order of the ids, and holds a page of them at a time.
+func (h *Handlers) eachItem(ctx context.Context, id string, version int64, pick chq.Pick, each func(chq.Item) error) error {
 	for after, more := "", true; more; {
 		var items []chq.Item
 		var err error
-		if items, more, err = h.Traces.Items(ctx, id, version, after, itemPage); err != nil {
+		if items, more, err = h.Traces.Items(ctx, id, version, pick, after, itemPage); err != nil {
 			return err
 		}
 		for _, v := range items {
@@ -483,7 +581,7 @@ func (h *Handlers) exportItems(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	items, _, err := h.Traces.CountItems(r.Context(), d.ID, version)
+	items, _, err := h.Traces.CountItems(r.Context(), d.ID, version, chq.Pick{})
 	if err != nil {
 		return err
 	}
@@ -494,7 +592,7 @@ func (h *Handlers) exportItems(w http.ResponseWriter, r *http.Request) error {
 		line, format = trainingLine, "finetune"
 		// The number stands before the lines, so the items are read twice.
 		skipped := 0
-		err := h.eachItem(r.Context(), d.ID, version, func(i chq.Item) error {
+		err := h.eachItem(r.Context(), d.ID, version, chq.Pick{}, func(i chq.Item) error {
 			if _, ok := line(i); !ok {
 				skipped++
 			}
@@ -522,7 +620,7 @@ func (h *Handlers) exportItems(w http.ResponseWriter, r *http.Request) error {
 		h.Record.Open(r.Context(), credential.From(r.Context()), given...)
 		given = given[:0]
 	}
-	err = h.eachItem(r.Context(), d.ID, version, func(i chq.Item) error {
+	err = h.eachItem(r.Context(), d.ID, version, chq.Pick{}, func(i chq.Item) error {
 		text, ok := line(i)
 		if !ok {
 			return nil
