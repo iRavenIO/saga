@@ -27,6 +27,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/instance"
 	"github.com/iRavenIO/odin/pkg/logx"
 	"github.com/iRavenIO/odin/pkg/migrate"
+	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/odin/pkg/queue"
 	"github.com/iRavenIO/odin/pkg/rq"
 	"github.com/iRavenIO/odin/pkg/sealer"
@@ -129,6 +130,7 @@ type program struct {
 	queue    *queue.Conn
 	sealer   *sealer.Sealer
 	install  *install.Reader
+	keys     *once.Keeper
 	files    fs.FS
 	settings *settings.Set
 	// live is the stream of the query service, and nil in any other.
@@ -166,6 +168,9 @@ func (p *program) open() (err error) {
 	}
 	p.settings = root.Settings().OpenWith(p.sealer)
 	p.install = install.NewReader(p.cache, clock.System{})
+	if p.keys, err = once.Open(p.db, store.KeyPrefix, clock.System{}); err != nil {
+		return err
+	}
 	p.files = root.Migrations
 	return nil
 }
@@ -267,7 +272,7 @@ func (p *program) ready(ctx context.Context) bool {
 func (p *program) router() *authz.Router {
 	verifier := credential.NewVerifier(credential.Config{BaseURL: p.baseURL, Tenant: p.tenant}, p.cache, clock.System{})
 	rt := authz.NewRouter(authz.Deps{
-		Limits:       httpx.Limits{Product: product, Cache: p.cache, Clock: clock.System{}, Proxies: p.proxies},
+		Limits:       httpx.Limits{Product: product, Cache: p.cache, Clock: clock.System{}, Proxies: p.proxies, Keys: p.keys},
 		BaseURL:      p.baseURL,
 		InstallState: p.install.Phase,
 		Verifier:     verifier,
@@ -381,6 +386,7 @@ func (p *program) serve(ctx context.Context) error {
 		// An upgrade counts this copy only while it is ready.
 		version.Report(background, p.cache, product, p.service, id, func() bool { return ready.Load() && !stopping.Load() })
 	})
+	work.Go(func() { p.keys.Run(background) })
 
 	check := func() {
 		now := p.ready(ctx)

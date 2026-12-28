@@ -165,7 +165,7 @@ func (s *AlertRules) Create(ctx context.Context, r domain.AlertRule, by queue.Ac
 	}
 	id, now := ids.New("arl"), s.Clock.Now().UnixMilli()
 	// The count is part of the insert, so that two requests at once cannot both take the last place.
-	_, err = s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO saga_alert_rule (id, title, measure, filter, window_minutes, for_minutes, op, threshold," +
+	err = makes(ctx, s.DB, id, rq.Stmt{SQL: "INSERT INTO saga_alert_rule (id, title, measure, filter, window_minutes, for_minutes, op, threshold," +
 		" severity, enabled, tenant_id, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" +
 		" WHERE (SELECT count(*) FROM saga_alert_rule WHERE tenant_id = ?) < ? ON CONFLICT (id) DO NOTHING",
 		Args: []any{id, r.Title, r.Measure, string(filter), r.Window, r.For, r.Op, r.Threshold, r.Severity, r.Enabled, s.Tenant, now, now,

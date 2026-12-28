@@ -12,6 +12,7 @@ import (
 
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
+	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/saga/internal/chq"
 	"github.com/iRavenIO/saga/internal/domain"
 	"github.com/iRavenIO/saga/internal/store"
@@ -125,6 +126,14 @@ func (h *Handlers) addVersion(w http.ResponseWriter, r *http.Request) error {
 	p, err := h.named(r)
 	if err != nil {
 		return err
+	}
+	if with, ok := once.Found(r.Context()); ok {
+		v, err := h.Prompts.VersionMadeWith(r.Context(), p.ID, with)
+		if err != nil {
+			return promptFault(err)
+		}
+		h.publishLabel(r.Context(), p, store.Latest)
+		return httpx.JSON(w, http.StatusCreated, showVersion(v))
 	}
 	var in struct {
 		Body   json.RawMessage `json:"body"`

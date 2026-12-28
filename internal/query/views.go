@@ -12,6 +12,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/saga/internal/domain"
 	"github.com/iRavenIO/saga/internal/store"
 )
@@ -159,6 +160,17 @@ func (h *Handlers) getView(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handlers) createView(w http.ResponseWriter, r *http.Request) error {
+	if id, ok := once.Found(r.Context()); ok {
+		v, err := h.Views.Get(r.Context(), person(r), id)
+		if err != nil {
+			return viewFault(err)
+		}
+		out, err := showView(r, v)
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusCreated, out)
+	}
 	var in newView
 	if err := decode(r, &in); err != nil {
 		return err

@@ -320,14 +320,16 @@ func (s Spans) RemoveItem(ctx context.Context, tenant, dataset, item string, ver
 }
 
 // AddSpans puts the calls that pass the filter into a dataset. The store copies the content from table to table: it never
-// comes here. A span that is an item already stays as it is, so that the older versions stay what they were.
+// comes here. A span that is an item already stays as it is, so that the older versions stay what they were. One that came
+// with this version is not taken again either, also when somebody has removed it since.
 func (s Spans) AddSpans(ctx context.Context, tenant, dataset string, version int64, f domain.Filter, limit int, now time.Time) error {
 	var a args
 	to := "INSERT INTO {saga}.dataset_item (" + strings.Join(itemInto, ", ") + ") SELECT tenant, " + a.text(dataset) +
 		", concat('dsi_', leftPad(lower(hex(cityHash64(trace, span))), 26, '0')) AS id, toUInt32(" + a.number(uint64(version)) + "), input, output, '{}', trace, span, " +
 		a.instant(now) + ", NULL, toUInt32(" + a.number(uint64(version)) + ")"
 	q := to + " FROM {saga}.span FINAL WHERE " + whereSpan(&a, tenant, now, f) + " AND kind = 'call' AND input != '' AND content_until > " + a.instant(now) +
-		" AND id NOT IN (SELECT item FROM {saga}.dataset_item FINAL WHERE tenant = " + a.text(tenant) + " AND dataset = " + a.text(dataset) + " AND removed_at IS NULL)" +
+		" AND id NOT IN (SELECT item FROM {saga}.dataset_item FINAL WHERE tenant = " + a.text(tenant) + " AND dataset = " + a.text(dataset) +
+		" AND (removed_at IS NULL OR added = " + a.number(uint64(version)) + "))" +
 		" ORDER BY at DESC, trace, span LIMIT " + a.number(uint64(limit))
 	l := ReadLimits
 	return s.exec(clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"max_execution_time": l.Time.Seconds(),

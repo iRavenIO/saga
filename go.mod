@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.52.0
 	github.com/getkin/kin-openapi v0.154.0
-	github.com/iRavenIO/odin v0.0.0-20261228034021-5d2bc878f554
+	github.com/iRavenIO/odin v0.0.0-20261228053927-3edb722ac5ce
 	github.com/nats-io/nats.go v1.56.0
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/otel v1.47.0
