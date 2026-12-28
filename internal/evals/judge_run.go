@@ -110,6 +110,7 @@ func (h *Handlers) judge(ctx context.Context, j store.Judge, c store.ScoreConfig
 	}
 	if err != nil && ctx.Err() == nil {
 		h.Unjudged.Add(1)
+		h.noteForm(ctx, j, err)
 		logx.Event(ctx, "judge.no_score", logx.ID(j.ID), logx.ErrorKind(kindOf(err)))
 	}
 	return err

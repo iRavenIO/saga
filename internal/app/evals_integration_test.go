@@ -549,6 +549,10 @@ func TestJudge_TryAndRights(t *testing.T) {
 	e.ask(t, e.dev, "POST", try, `{"trace":"none","span":"a"}`, 404)
 	e.say(func(int64, string) string { return `{"value": 7}` })
 	e.ask(t, e.dev, "POST", try, span, 502)
+	e.say(func(int64, string) string { return `Well: {"value": 1}` })
+	told := e.ask(t, e.dev, "POST", try, span, 502)["error"].(map[string]any)["details"].(map[string]any)
+	require.Equal(t, "unreadable", told["reason"])
+	require.Contains(t, told["help"], "not one complete JSON object")
 	e.refuse(429, "ceiling_reached", m{"resets_at": time.Now().Add(time.Hour)})
 	e.ask(t, e.dev, "POST", try, span, 429)
 
@@ -580,7 +584,7 @@ func TestExperiment_RunStopContinueCompare(t *testing.T) {
 	first := start("first")
 	var asked sync.Map
 	reply := func(n int64, last string) string {
-		if strings.HasPrefix(last, "INPUT:") {
+		if strings.HasPrefix(last, "BEGIN INPUT ") {
 			return `{"value": 1}`
 		}
 		v, _ := asked.LoadOrStore(last, new(atomic.Int64))
@@ -622,7 +626,7 @@ func TestExperiment_RunStopContinueCompare(t *testing.T) {
 	require.NoError(t, e.h.RunExperiment(t.Context(), second))
 	require.Equal(t, 12.0, state(second)["failed"])
 	e.say(func(_ int64, last string) string {
-		if strings.HasPrefix(last, "INPUT:") {
+		if strings.HasPrefix(last, "BEGIN INPUT ") {
 			if strings.Contains(last, "item 3\n") {
 				return `{"value": 0}`
 			}
@@ -640,6 +644,32 @@ func TestExperiment_RunStopContinueCompare(t *testing.T) {
 	e.ask(t, e.dev, "DELETE", "/saga/v1/datasets/"+set, "", 409)
 	e.ask(t, e.dev, "DELETE", at+"/"+first, "", 204)
 	e.ask(t, e.dev, "GET", at+"/"+first, "", 404)
+}
+
+// An answer of a judge that is not of its form costs the experiment that score alone, and the judge says so.
+func TestExperiment_JudgeNotOfTheForm_JudgeShowsIt(t *testing.T) {
+	e := evalsOn(t)
+	set := e.make(t, "/saga/v1/datasets", `{"name":"d"}`)
+	e.ask(t, e.dev, "POST", "/saga/v1/datasets/"+set+"/items", `{"items":[{"input":"a"},{"input":"b"}]}`, 201)
+	id := e.judge(t, e.config(t, "quality"), "")
+	problem := func() any { return e.ask(t, e.see, "GET", "/saga/v1/judges/"+id, "", 200)["problem"] }
+	require.Nil(t, problem())
+	e.say(func(_ int64, last string) string {
+		if strings.HasPrefix(last, "BEGIN INPUT ") {
+			return `Well: {"value": 1}`
+		}
+		return "fine"
+	})
+	at := "/saga/v1/experiments"
+	run := e.make(t, at, `{"name":"x","dataset":"`+set+`","target":{"name":"fast"},"judges":["`+id+`"]}`)
+	require.NoError(t, e.h.RunExperiment(t.Context(), run))
+	end := e.ask(t, e.see, "GET", at+"/"+run, "", 200)
+	require.Equal(t, []any{"finished", 2.0, 0.0}, []any{end["state"], end["done"], end["failed"]})
+	require.Empty(t, e.scores(t))
+	require.Contains(t, problem(), "not one complete JSON object")
+
+	e.ask(t, e.dev, "PATCH", "/saga/v1/judges/"+id, `{"version":1,"instruction":"Is it good? Answer without an introduction."}`, 200)
+	require.Nil(t, problem())
 }
 
 // Two copies that look at the same moment run an experiment once.

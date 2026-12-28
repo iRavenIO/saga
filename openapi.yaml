@@ -1211,7 +1211,8 @@ paths:
     post:
       summary: The score that a judge would give a span; it is not stored (saga.evals.write and saga.content.read)
       description: >-
-        429 rate_limited over 30 requests a minute.
+        429 rate_limited over 30 requests a minute. 502 upstream_error with the reason unreadable when the answer of the
+        model was not one complete JSON object with a value; help then says what can be done.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -2394,11 +2395,16 @@ components:
         version: { type: integer }
     Judge:
       type: object
-      required: [id, name, model_name, instruction, config, filter, sample_percent, enabled, paused_until, version]
+      required: [id, name, model_name, instruction, config, filter, sample_percent, enabled, paused_until, version, problem]
       additionalProperties: false
       properties:
         id: { type: string }
         name: { type: string }
+        problem:
+          type: [string, "null"]
+          description: >-
+            Says that at least one answer of the last day was not one complete JSON object with a value and gave no
+            score, and what can be done. It is null without such an answer and after a change of the judge.
         model_name: { type: string }
         instruction: { type: string }
         config: { type: string }

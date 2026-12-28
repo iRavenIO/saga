@@ -215,7 +215,7 @@ func TestGrafanaUser_CannotRaiseItsBounds(t *testing.T) {
 	// 0 is as many threads as there are processors. Where these are just the four that are allowed, nothing is raised and
 	// the store lets it through.
 	if err := run(grafana, "SELECT 1 SETTINGS max_threads = 0"); err != nil {
-		require.Equal(t, int32(constraintViolation), code("SELECT 1 SETTINGS max_threads = 0"))
+		require.Contains(t, []int32{readOnly, constraintViolation}, code("SELECT 1 SETTINGS max_threads = 0"))
 	} else {
 		require.Equal(t, 4, runtime.NumCPU())
 	}

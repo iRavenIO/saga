@@ -335,6 +335,7 @@ func (x *running) item(ctx context.Context, i chq.Item) {
 			}
 			if err != nil {
 				x.h.Unjudged.Add(1) // the row is without this score
+				x.h.noteForm(ctx, j.Judge, err)
 			}
 		}
 	}
