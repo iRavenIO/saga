@@ -1,6 +1,8 @@
 package evals
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"math"
 	"net/http"
@@ -8,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iRavenIO/odin/pkg/credential"
 	"github.com/iRavenIO/odin/pkg/errs"
@@ -23,16 +26,43 @@ const (
 	mostExperimentJudges = 10
 	mostCompared         = 5
 	mostDiffering        = 500
+	mostSystem           = 64 << 10
 )
 
 func number(n int64) string { return strconv.FormatInt(n, 10) }
+
+// target is what an experiment calls, as a caller gives it and as an answer shows it.
+type target struct {
+	Name     string              `json:"name,omitempty"`
+	Model    string              `json:"model,omitempty"`
+	Provider string              `json:"provider,omitempty"`
+	Prompt   *store.TargetPrompt `json:"prompt,omitempty"`
+	System   *systemText         `json:"system,omitempty"`
+	// SystemSHA256 is only in an answer. The text itself is in the answer about one experiment, for whoever may read content.
+	SystemSHA256 string `json:"system_sha256,omitempty"`
+	KeepTools    bool   `json:"keep_tools,omitempty"`
+	AllItems     bool   `json:"all_items,omitempty"`
+}
+
+type systemText struct {
+	Text string `json:"text"`
+}
+
+// skipped counts the items that an experiment left out, and says why.
+type skipped struct {
+	Items  int64  `json:"items"`
+	Reason string `json:"reason"`
+}
+
+// longerChat is why an item is left out: its chat holds more than one question, so answers to an earlier system text too.
+const longerChat = "longer_chat"
 
 type experiment struct {
 	ID             string             `json:"id"`
 	Name           string             `json:"name"`
 	Dataset        string             `json:"dataset"`
 	DatasetVersion int64              `json:"dataset_version"`
-	Target         store.Target       `json:"target"`
+	Target         target             `json:"target"`
 	Settings       store.CallSettings `json:"settings"`
 	Judges         []string           `json:"judges"`
 	State          string             `json:"state"`
@@ -40,6 +70,7 @@ type experiment struct {
 	Total          int64              `json:"total"`
 	Done           int64              `json:"done"`
 	Failed         int64              `json:"failed"`
+	Skipped        *skipped           `json:"skipped,omitempty"`
 	MadeBy         string             `json:"made_by"`
 	CreatedAt      time.Time          `json:"created_at"`
 }
@@ -55,9 +86,25 @@ type experimentRow struct {
 	At      time.Time   `json:"at"`
 }
 
+// showExperiment is an experiment without the system text of its target.
 func showExperiment(e store.Experiment) experiment {
-	return experiment{e.ID, e.Name, e.Dataset, e.DatasetVersion, e.Target, e.Settings, append([]string{}, e.Judges...), e.State, e.Reason, e.Total, e.Done, e.Failed,
+	t := target{Name: e.Target.Name, Model: e.Target.Model, Provider: e.Target.Provider, Prompt: e.Target.Prompt,
+		SystemSHA256: e.Target.SystemSHA256, KeepTools: e.Target.KeepTools, AllItems: e.Target.AllItems}
+	var left *skipped
+	if e.Skipped > 0 {
+		left = &skipped{e.Skipped, longerChat}
+	}
+	return experiment{e.ID, e.Name, e.Dataset, e.DatasetVersion, t, e.Settings, append([]string{}, e.Judges...), e.State, e.Reason, e.Total, e.Done, e.Failed, left,
 		e.MadeBy, time.UnixMilli(e.CreatedAt).UTC()}
+}
+
+// showTo is an experiment with everything that this caller may read of it.
+func showTo(r *http.Request, e store.Experiment) experiment {
+	out := showExperiment(e)
+	if e.Target.System != "" && holds(r, readContent) {
+		out.Target.System = &systemText{e.Target.System}
+	}
+	return out
 }
 
 type place struct {
@@ -79,7 +126,11 @@ func (h *Handlers) listExperiments(w http.ResponseWriter, r *http.Request) error
 			return httpx.Invalid("cursor")
 		}
 	}
-	list, err := h.Experiments.List(r.Context(), after.T, after.I, page.Limit+1)
+	name := r.URL.Query().Get("name")
+	if r.URL.Query().Has("name") && !okName(name, mostName) {
+		return httpx.Invalid("name")
+	}
+	list, err := h.Experiments.List(r.Context(), name, after.T, after.I, page.Limit+1)
 	if err != nil {
 		return fault(err, "")
 	}
@@ -112,7 +163,8 @@ func (h *Handlers) getExperiment(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if r.URL.Query().Get("rows") != "1" {
-		return httpx.JSON(w, http.StatusOK, showExperiment(e))
+		w.Header().Set("Cache-Control", "private, no-store")
+		return httpx.JSON(w, http.StatusOK, showTo(r, e))
 	}
 	// The rows are the traces of its calls.
 	if err := also(r, readTraces); err != nil {
@@ -169,7 +221,7 @@ func (h *Handlers) getExperiment(w http.ResponseWriter, r *http.Request) error {
 		experiment
 		Rows []experimentRow `json:"rows"`
 		Next *string         `json:"next_cursor"`
-	}{showExperiment(e), out, cursorAfter(more, func() string { return rows[len(rows)-1].Item })})
+	}{showTo(r, e), out, cursorAfter(more, func() string { return rows[len(rows)-1].Item })})
 }
 
 func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) error {
@@ -183,7 +235,7 @@ func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) erro
 	var in struct {
 		Name     string             `json:"name"`
 		Dataset  string             `json:"dataset"`
-		Target   store.Target       `json:"target"`
+		Target   target             `json:"target"`
 		Settings store.CallSettings `json:"settings"`
 		Judges   []string           `json:"judges"`
 	}
@@ -205,6 +257,8 @@ func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) erro
 		return httpx.Invalid("temperature")
 	case s.MaxTokens != nil && (*s.MaxTokens < 1 || *s.MaxTokens > 1_000_000):
 		return httpx.Invalid("max_tokens")
+	case !okSystem(t):
+		return httpx.Invalid("target")
 	case len(in.Judges) > mostExperimentJudges:
 		return httpx.Invalid("judges")
 	}
@@ -233,7 +287,12 @@ func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) erro
 	if err := h.Huginn.HasKey(r.Context()); err != nil {
 		return err
 	}
-	e, err := h.Experiments.Create(r.Context(), store.Experiment{Name: in.Name, Dataset: in.Dataset, Target: t, Settings: s, Judges: in.Judges, MadeBy: maker(r)})
+	made := store.Target{Name: t.Name, Model: t.Model, Provider: t.Provider, Prompt: t.Prompt, KeepTools: t.KeepTools, AllItems: t.AllItems}
+	if t.System != nil {
+		sum := sha256.Sum256([]byte(t.System.Text))
+		made.System, made.SystemSHA256 = t.System.Text, hex.EncodeToString(sum[:])
+	}
+	e, err := h.Experiments.Create(r.Context(), store.Experiment{Name: in.Name, Dataset: in.Dataset, Target: made, Settings: s, Judges: in.Judges, MadeBy: maker(r)})
 	if errors.Is(err, store.ErrNone) {
 		return broken("dataset", "unknown")
 	}
@@ -241,6 +300,16 @@ func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) erro
 		return fault(err, "")
 	}
 	return httpx.JSON(w, http.StatusCreated, showExperiment(e))
+}
+
+// okSystem tells whether the part of a target about the system text is whole. What was no UTF-8 came through the reading of
+// the body as U+FFFD, and would be another text than the one that was sent.
+func okSystem(t target) bool {
+	if t.System == nil {
+		return t.SystemSHA256 == "" && !t.KeepTools && !t.AllItems
+	}
+	text := t.System.Text
+	return t.SystemSHA256 == "" && t.Prompt == nil && strings.TrimSpace(text) != "" && len(text) <= mostSystem && !strings.ContainsRune(text, utf8.RuneError)
 }
 
 // header tells whether a text can stand in a header.

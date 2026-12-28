@@ -1226,6 +1226,7 @@ paths:
     get:
       summary: The experiments, the newest first (saga.config.read)
       parameters:
+        - { name: name, in: query, required: false, schema: { type: string }, description: only the experiments of exactly this name }
         - { name: cursor, in: query, required: false, schema: { type: string } }
         - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 200 } }
       responses:
@@ -1237,6 +1238,10 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
     post:
       summary: A new experiment on the present version of a dataset (saga.evals.write)
+      description: >-
+        Calls the target once for each item. No answer comes from a cache. With target.system each call has this text as its
+        only system message, and an item whose chat is longer than one question is left out and counted in skipped. The
+        answer has the digest of the text and not the text.
       requestBody:
         required: true
         content:
@@ -1266,6 +1271,9 @@ paths:
   /saga/v1/experiments/{id}:
     get:
       summary: One experiment (saga.config.read); its rows need saga.traces.read, and their output saga.content.read
+      description: >-
+        The text of target.system is in the answer only for a caller who holds saga.content.read. Everybody else gets
+        target.system_sha256.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: rows, in: query, required: false, schema: { type: string, enum: ["1"] } }
@@ -2393,6 +2401,28 @@ components:
         model: { type: string }
         provider: { type: string }
         prompt: { $ref: "#/components/schemas/TargetPrompt" }
+        system: { $ref: "#/components/schemas/TargetSystem" }
+        system_sha256: { type: string, readOnly: true, description: SHA-256 of the system text in hex }
+        keep_tools:
+          type: boolean
+          description: >-
+            With a system text the tools of an item and its form of the answer are removed from the call. true keeps them.
+            An answer that calls a tool counts as no_answer.
+        all_items: { type: boolean, description: With a system text also runs the items whose chat is longer than one question }
+    TargetSystem:
+      type: object
+      required: [text]
+      additionalProperties: false
+      description: The system text of every call, in place of the item's own. Not together with a prompt.
+      properties:
+        text: { type: string, description: at most 64 KiB of UTF-8 }
+    Skipped:
+      type: object
+      required: [items, reason]
+      additionalProperties: false
+      properties:
+        items: { type: integer }
+        reason: { type: string, enum: [longer_chat] }
     CallSettings:
       type: object
       additionalProperties: false
@@ -2413,9 +2443,10 @@ components:
         judges: { type: array, items: { type: string } }
         state: { type: string, enum: [queued, running, stopped, finished, failed] }
         reason: { type: string, enum: ["", evals_key_missing, part_missing, row_not_written], description: why it failed }
-        total: { type: integer }
+        total: { type: integer, description: the items to run; one that is left out stops counting when the run comes to it }
         done: { type: integer }
         failed: { type: integer }
+        skipped: { $ref: "#/components/schemas/Skipped" }
         made_by: { type: string }
         created_at: { type: string, format: date-time }
         rows: { type: array, items: { $ref: "#/components/schemas/ExperimentRow" } }

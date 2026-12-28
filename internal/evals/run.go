@@ -73,6 +73,7 @@ type running struct {
 
 	mu                 sync.Mutex
 	total, done, fails int64
+	skipped            int64
 	// why is the first thing that ended the run.
 	why error
 }
@@ -119,7 +120,7 @@ func (h *Handlers) RunExperiment(ctx context.Context, id string) error {
 	if x.total, _, err = h.Traces.CountItems(ctx, e.Dataset, e.DatasetVersion); err != nil {
 		return err
 	}
-	if err := h.Experiments.Count(ctx, id, x.total, x.done, x.fails); err != nil {
+	if err := h.Experiments.Count(ctx, id, x.total, x.done, x.fails, 0); err != nil {
 		return err
 	}
 
@@ -127,6 +128,13 @@ func (h *Handlers) RunExperiment(ctx context.Context, id string) error {
 	var all sync.WaitGroup
 	err = h.eachItem(ctx, e.Dataset, e.DatasetVersion, func(i chq.Item) error {
 		if stays(i.ID) {
+			return nil
+		}
+		if x.skips(i) {
+			x.mu.Lock()
+			x.total--
+			x.skipped++
+			x.mu.Unlock()
 			return nil
 		}
 		select {
@@ -293,7 +301,10 @@ func (x *running) item(ctx context.Context, i chq.Item) {
 		case err != nil:
 			row.Error = callFailed
 		default:
-			if row.Output, err = replyText(answer.Body); err != nil {
+			// Nobody runs the tool, so a call of one is no answer to the system text that is tried.
+			if x.e.Target.System != "" && callsTool(answer.Body) {
+				row.Error = noAnswer
+			} else if row.Output, err = replyText(answer.Body); err != nil {
 				row.Error = noAnswer
 			}
 		}
@@ -322,10 +333,10 @@ func (x *running) item(ctx context.Context, i chq.Item) {
 	if row.Error != "" {
 		x.fails++
 	}
-	tell, total, done, fails := x.done%countEvery == 0, x.total, x.done, x.fails
+	tell, total, done, fails, skipped := x.done%countEvery == 0, x.total, x.done, x.fails, x.skipped
 	x.mu.Unlock()
 	if tell {
-		_ = x.h.Experiments.Count(ctx, x.e.ID, total, done, fails)
+		_ = x.h.Experiments.Count(ctx, x.e.ID, total, done, fails, skipped)
 	}
 }
 
@@ -342,7 +353,7 @@ func (x *running) request(i chq.Item) (body map[string]any, wrong string) {
 			return nil, variableMissing
 		}
 		body["messages"] = messages
-	} else if whole, _, ok := chatOf(i.Input); ok {
+	} else if whole, messages, ok := chatOf(i.Input); ok {
 		for name, value := range whole {
 			body[name] = value
 		}
@@ -350,8 +361,21 @@ func (x *running) request(i chq.Item) (body map[string]any, wrong string) {
 		for _, name := range []string{"stream", "stream_options", "n"} {
 			delete(body, name)
 		}
+		if t := x.e.Target; t.System != "" {
+			body["messages"] = withSystem(t.System, turns(messages))
+			// The body of a chat door that has the system text beside the messages.
+			delete(body, "system")
+			if !t.KeepTools {
+				for _, name := range toolFields {
+					delete(body, name)
+				}
+			}
+		}
 	} else if text := shown(i.Input); text[0] == '"' {
 		body["messages"] = []domain.Message{{Role: "user", Content: i.Input}}
+		if x.e.Target.System != "" {
+			body["messages"] = []domain.Message{{Role: "system", Content: x.e.Target.System}, {Role: "user", Content: i.Input}}
+		}
 	} else {
 		return nil, inputUnreadable
 	}
@@ -378,7 +402,7 @@ func (x *running) finish(ctx context.Context, stopping bool, err error) error {
 		// It was removed while it ran. Rows that came after that go too.
 		return x.spans.DropExperiment(ctx, x.h.Tenant, id)
 	}
-	if err := x.h.Experiments.Count(ctx, id, x.total, x.done, x.fails); err != nil {
+	if err := x.h.Experiments.Count(ctx, id, x.total, x.done, x.fails, x.skipped); err != nil {
 		return err
 	}
 	var ceiling *Ceiling

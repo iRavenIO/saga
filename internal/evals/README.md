@@ -13,6 +13,7 @@ The evals service: score configs, review queues, prompts, datasets, judges and e
 | `judge_run.go` | one round of a judge over what was written since the last |
 | `experiments.go` | experiments: make, stop, continue, rows, compare |
 | `run.go` | the run of an experiment |
+| `system.go` | the call of an experiment with a system text, and which items it leaves out |
 | `huginn.go` | calls to models through the public door of Huginn |
 | `work.go` | what runs each minute, the locks in the cache, the alert `saga.evals.budget` |
 
@@ -34,6 +35,9 @@ The evals service: score configs, review queues, prompts, datasets, judges and e
 - Work may be done twice, for example when a lock is lost, and comes to the same: a score, a row and an item have the same place each time.
 - A judge moves on only past spans that it handled. When the ceiling is reached it waits until the time that Huginn named.
 - An experiment that is stopped keeps its good rows. `continue` calls only the others.
+- Every call of an experiment or a judge says `odin-cache: no-store`: two tries of an item are two answers.
+- The system text of an experiment is given only in the answer about that experiment, and only to a caller with `saga.content.read`. Everywhere else stands its SHA-256.
+- An experiment that uses what release 0.6 does not know is stored so that such a copy cannot run it: it fails there with `part_missing` and makes no call (`storedTarget`).
 - The row of an item is written before its call, with the error `unfinished`. A copy that takes a run over leaves such an item alone; only `continue` calls it again. A store that takes no row is tried five times, then the experiment is `failed` with the reason `row_not_written`.
 - While Huginn is not part of the installation, the routes of judges and experiments answer 404 and their work rests. What is stored stays, and goes on when Huginn is on.
 - Content leaves in bulk only with `saga.export`, and each export of a dataset publishes `odin.saga.export.made` first. Items from traces need what reading a trace with its content needs.
