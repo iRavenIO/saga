@@ -37,9 +37,10 @@ go test -count=1 -tags=integration ./internal/app       # needs the development 
 # Writer tests use streams of their own; the two that run the program use TRACE.
 SAGA_MEASURE=1 go test -count=1 -v -tags=integration -run OneMillion ./internal/app   # a million made-up traces, timed
 SAGA_MEASURE=1000000,10000000 go test -count=1 -v -tags=integration -run CostOfAWindow ./internal/app   # an alert rule over so many calls
+SAGA_MEASURE=1 go test -count=1 -v -tags=integration -run TestLive_SpanSpeed ./internal/app   # a span on its way to the stream
 ```
 
-Without `SAGA_MEASURE`, these two tests pass without making or measuring anything, and say so in their log.
+Without `SAGA_MEASURE`, these three tests pass without making or measuring anything, and say so in their log.
 
 ## Not finished
 
