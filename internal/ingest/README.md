@@ -27,7 +27,7 @@ The routes programs send to, and the one writer of spans. The writer takes them 
 ## Rules
 
 - Content is stored only at the level `content`.
-- Whose a span or a score is comes from the caller. A trace has one owner for good: the user of the first span that arrived, or its key when it has no user. Another user's span is dropped when a program sent it. A call of Huginn is never dropped for its trace: it gets one of its own (`own_...`), with `trace:not_yours` or `trace:full` in `cut`.
+- Whose a span or a score is comes from the caller. What a run sends with its own credential is its user's, with the service that holds the run as `client`; a run sends spans and no scores or files. A trace has one owner for good: the user of the first span that arrived, or its key when it has no user. Another user's span is dropped when a program sent it. A call of Huginn is never dropped for its trace: it gets one of its own (`own_...`), with `trace:not_yours` or `trace:full` in `cut`.
 - A rule for spans of programs goes into `batch`, so that neither route is a way around it. Both count against the same bounds.
 - An OpenTelemetry attribute that is on no list in `otlp/mapping.go` is not kept. A new name goes among the facts only when it can never hold content: no mask runs over `meta`, and every reader sees it.
 - A fact that does not fit its column is left out and counted (`left_out` in `meta`). It never costs the span.

@@ -71,9 +71,13 @@ type Handlers struct {
 // origins. The handlers bind what a user sends to that user.
 func (h *Handlers) Register(rt *authz.Router) {
 	rule := authz.Rule{Permission: scope, AllowUser: true, UserScope: scope}
-	rt.Handle("POST /saga/v1/spans", h.postSpans, rule, httpx.OtherOrigins(), httpx.Rate("saga.spans", spansAMinute))
+	// A run sends the spans of its own work with its own credential. They are its user's, so they stand in one trace with
+	// what Huginn writes of its calls.
+	spans := rule
+	spans.Run = true
+	rt.Handle("POST /saga/v1/spans", h.postSpans, spans, httpx.OtherOrigins(), httpx.Rate("saga.spans", spansAMinute))
 	// The same count as /spans: a second way in gives nobody more.
-	rt.Handle("POST /saga/v1/otlp/v1/traces", h.postOTLP, rule, httpx.OtherOrigins(), httpx.Rate("saga.spans", spansAMinute))
+	rt.Handle("POST /saga/v1/otlp/v1/traces", h.postOTLP, spans, httpx.OtherOrigins(), httpx.Rate("saga.spans", spansAMinute))
 	rt.Handle("POST /saga/v1/scores", h.postScores, rule, httpx.OtherOrigins(), httpx.Rate("saga.scores", scoresAMinute))
 	// No AllowUser and no scope of a user: only a member's role opens it.
 	rt.Handle("DELETE /saga/v1/scores/{id}", h.deleteScore, authz.Rule{Permission: "saga.scores.write"})

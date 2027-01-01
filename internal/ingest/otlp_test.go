@@ -216,6 +216,20 @@ func TestOTLP_PartialSuccess(t *testing.T) {
 	}
 }
 
+// A run sends with a credential of its own. What it sends is its user's, and names the service that holds the run.
+func TestOTLP_FromARun(t *testing.T) {
+	s := serve(t, "content")
+	s.issuer.User(t, userA, nil)
+	const service = "kcl_01haaaaaaaaaaaaaaaaaaaaaaa"
+	status, _ := s.export(s.issuer.Run(t, userA, "slr_1", map[string]any{"service": service}, scope), protobuf, request(s.chat(1)))
+	require.Equal(t, 202, status)
+	got := s.published()[0]
+	require.Equal(t, []string{userA, "user", "", service}, []string{got.User, got.Caller, got.Key, got.Client})
+	status, _ = s.export(s.issuer.Run(t, userA, "slr_2", nil, "huginn.call"), protobuf, request(s.chat(1)))
+	require.Equal(t, 403, status, "it has no right to send")
+	require.Len(t, s.published(), 1)
+}
+
 // What a program says of who it is changes nothing.
 func TestOTLP_UserSetFromCaller(t *testing.T) {
 	s := serve(t, "content")

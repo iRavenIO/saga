@@ -401,7 +401,7 @@ paths:
   /saga/v1/spans:
     post:
       operationId: createSpan
-      summary: Takes 1 to 100 spans of a program, at most 4 MB (key scope saga.ingest, or a signed-in user for their own traces)
+      summary: Takes 1 to 100 spans of a program, at most 4 MB (key scope saga.ingest, a signed-in user for their own traces, or a run with the scope for the traces of its user)
       description: >-
         The batch is checked whole before any of it is taken. Whose the spans are comes from the caller. A trace belongs
         to the user of its first span. A user's span in the trace of another, or with the id of a span that another
@@ -428,7 +428,7 @@ paths:
   /saga/v1/otlp/v1/traces:
     post:
       operationId: createOtlpTrace
-      summary: Takes the spans of an OpenTelemetry library, OTLP over HTTP as protobuf or JSON (key scope saga.ingest, or a signed-in user for their own traces)
+      summary: Takes the spans of an OpenTelemetry library, OTLP over HTTP as protobuf or JSON (key scope saga.ingest, a signed-in user for their own traces, or a run with the scope for the traces of its user)
       description: >-
         The body is an ExportTraceServiceRequest of at most 4 MB, also after unpacking, with at most 512 spans, 512
         resources, 512 scopes and 65536 attributes, list elements and events. It may be packed with gzip. A field that is
