@@ -1071,7 +1071,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
     post:
       operationId: createDataset
-      summary: A new dataset (saga.evals.write)
+      summary: A new dataset (saga.evals.write or saga.experiments.run)
       requestBody:
         required: true
         content:
@@ -1149,7 +1149,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
     post:
       operationId: createDatasetItem
-      summary: Adds 1 to 1,000 items (saga.evals.write)
+      summary: Adds 1 to 1,000 items (saga.evals.write or saga.experiments.run)
       description: >-
         At most 8 MiB.
       parameters:
@@ -1319,7 +1319,7 @@ paths:
         "default": { $ref: "#/components/responses/Error" }
     post:
       operationId: createExperiment
-      summary: A new experiment on the present version of a dataset (saga.evals.write)
+      summary: A new experiment on the present version of a dataset (saga.evals.write or saga.experiments.run)
       description: >-
         Calls the target once for each item. No answer comes from a cache. With target.system each call has this text as its
         only system message, and an item whose chat is longer than one question is left out and counted in skipped. The
@@ -1392,7 +1392,7 @@ paths:
   /saga/v1/experiments/{id}/stop:
     post:
       operationId: stopExperiment
-      summary: Stops an experiment (saga.evals.write)
+      summary: Stops an experiment (saga.evals.write or saga.experiments.run)
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -1405,7 +1405,7 @@ paths:
   /saga/v1/experiments/{id}/continue:
     post:
       operationId: continueExperiment
-      summary: Lets an experiment go on; good rows stay (saga.evals.write)
+      summary: Lets an experiment go on; good rows stay (saga.evals.write or saga.experiments.run)
       description: >-
         Failed calls are made again. An item to which the model gave no answer is finished and is not asked again.
       parameters:

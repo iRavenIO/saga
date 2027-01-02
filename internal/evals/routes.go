@@ -30,8 +30,10 @@ import (
 )
 
 const (
-	read        = "saga.config.read"
-	write       = "saga.evals.write"
+	read  = "saga.config.read"
+	write = "saga.evals.write"
+	// run opens what an experiment needs to be made and run, and nothing that changes a prompt, a judge or what is there.
+	run         = "saga.experiments.run"
 	readTraces  = "saga.traces.read"
 	readContent = "saga.content.read"
 	writeScores = "saga.scores.write"
@@ -87,6 +89,7 @@ type Handlers struct {
 // comes in. A second permission is asked for by the handler.
 func (h *Handlers) Register(rt *authz.Router) {
 	need := func(p string) authz.Rule { return authz.Rule{Permission: p} }
+	running := authz.Rule{Permission: write, Or: run}
 	rt.Handle("GET /saga/v1/score-configs", h.listConfigs, need(read))
 	rt.Handle("GET /saga/v1/score-configs/{id}", h.getConfig, need(read))
 	rt.Handle("POST /saga/v1/score-configs", h.createConfig, need(write), httpx.Idempotent())
@@ -114,11 +117,11 @@ func (h *Handlers) Register(rt *authz.Router) {
 
 	rt.Handle("GET /saga/v1/datasets", h.listDatasets, need(read))
 	rt.Handle("GET /saga/v1/datasets/{id}", h.getDataset, need(read))
-	rt.Handle("POST /saga/v1/datasets", h.createDataset, need(write), httpx.Idempotent())
+	rt.Handle("POST /saga/v1/datasets", h.createDataset, running, httpx.Idempotent())
 	rt.Handle("PATCH /saga/v1/datasets/{id}", h.changeDataset, need(write))
 	rt.Handle("DELETE /saga/v1/datasets/{id}", h.deleteDataset, need(write))
 	rt.Handle("GET /saga/v1/datasets/{id}/items", h.listItems, need(readContent))
-	rt.Handle("POST /saga/v1/datasets/{id}/items", h.addItems, need(write), httpx.Body(mostItemBytes), httpx.Idempotent())
+	rt.Handle("POST /saga/v1/datasets/{id}/items", h.addItems, running, httpx.Body(mostItemBytes), httpx.Idempotent())
 	rt.Handle("DELETE /saga/v1/datasets/{id}/items/{item}", h.removeItem, need(write))
 	rt.Handle("POST /saga/v1/datasets/{id}/items/from-traces", h.addSpans, need(write), httpx.Idempotent())
 	rt.Handle("GET /saga/v1/datasets/{id}/export", h.exportItems, need(export))
@@ -134,9 +137,9 @@ func (h *Handlers) Register(rt *authz.Router) {
 	rt.Handle("GET /saga/v1/experiments", h.withHuginn(h.listExperiments), need(read))
 	rt.Handle("GET /saga/v1/experiments/compare", h.withHuginn(h.compareExperiments), need(read))
 	rt.Handle("GET /saga/v1/experiments/{id}", h.withHuginn(h.getExperiment), need(read))
-	rt.Handle("POST /saga/v1/experiments", h.withHuginn(h.createExperiment), need(write), httpx.Idempotent())
-	rt.Handle("POST /saga/v1/experiments/{id}/stop", h.withHuginn(h.stopExperiment), need(write))
-	rt.Handle("POST /saga/v1/experiments/{id}/continue", h.withHuginn(h.continueExperiment), need(write))
+	rt.Handle("POST /saga/v1/experiments", h.withHuginn(h.createExperiment), running, httpx.Idempotent())
+	rt.Handle("POST /saga/v1/experiments/{id}/stop", h.withHuginn(h.stopExperiment), running)
+	rt.Handle("POST /saga/v1/experiments/{id}/continue", h.withHuginn(h.continueExperiment), running)
 	rt.Handle("DELETE /saga/v1/experiments/{id}", h.withHuginn(h.deleteExperiment), need(write))
 }
 
