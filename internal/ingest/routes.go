@@ -108,6 +108,8 @@ type capped struct {
 	r    io.Reader
 	left int64
 	over bool
+	// broken is set when the reader failed before its end. Go 1.27.0 takes io.ErrUnexpectedEOF after a JSON text for the end.
+	broken bool
 }
 
 func (c *capped) Read(p []byte) (int, error) {
@@ -121,6 +123,7 @@ func (c *capped) Read(p []byte) (int, error) {
 	}
 	n, err := c.r.Read(p[:min(int64(len(p)), c.left)])
 	c.left -= int64(n)
+	c.broken = c.broken || err != nil && !errors.Is(err, io.EOF)
 	return n, err
 }
 
