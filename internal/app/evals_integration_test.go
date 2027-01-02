@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,8 @@ const (
 	evalsContent = "evals-and-content-of-the-test"
 	// Who runs experiments and changes nothing else.
 	runsOnly = "runs-only-of-the-test"
+	// Who reads items and rows, and no trace.
+	rowsOnly = "rows-only-of-the-test"
 )
 
 func init() {
@@ -49,16 +52,19 @@ func init() {
 	authz.RegisterRole(evalsOnly, "saga.evals.write", "saga.config.read")
 	authz.RegisterRole(evalsTraces, "saga.evals.write", "saga.config.read", "saga.traces.read")
 	authz.RegisterRole(runsOnly, "saga.experiments.run", "saga.config.read")
+	authz.RegisterRole(rowsOnly, "saga.evals.content")
 	authz.RegisterRole(evalsContent, "saga.evals.write", "saga.config.read", "saga.content.read")
 }
 
 // judging is the evals service on the development stores, with a Huginn of the test.
 type judging struct {
 	*reading
-	h      *evals.Handlers
-	a      *api
-	clock  *testkit.FakeClock
-	events *testkit.FakeQueue
+	h *evals.Handlers
+	a *api
+	// outside is saga.evals.outside_tag.
+	outside string
+	clock   *testkit.FakeClock
+	events  *testkit.FakeQueue
 	// answer is what Huginn says to a call, and calls how often it was asked.
 	answer atomic.Pointer[http.HandlerFunc]
 	calls  atomic.Int64
@@ -93,6 +99,7 @@ func evalsOn(t *testing.T) *judging {
 		Experiments: &store.Experiments{DB: db, Tenant: tenant, Clock: clk}, Traces: r.reader,
 		Write: func(context.Context) (chq.Spans, error) { return spans, nil }, Give: taker.Give, Cache: r.s.store, Events: e.events,
 		On: func(context.Context) (bool, error) { return true, nil }, Kept: func() bool { return true }, Parallel: func() int { return 4 },
+		OutsideTag: func() string { return e.outside },
 		Huginn: evals.NewHuginn(server.URL, func(context.Context) ([]byte, error) {
 			if e.keyOff.Load() {
 				return nil, nil
@@ -565,6 +572,83 @@ func TestJudge_TryAndRights(t *testing.T) {
 	e.keyOff.Store(false)
 	e.h.Kept = func() bool { return false }
 	e.ask(t, e.dev, "PATCH", "/saga/v1/judges/"+id, on, 409)
+}
+
+// Who reads only items and rows learns whose an item is as a hash, and never finds the trace.
+func TestContent_OfItemsAndRowsAlone(t *testing.T) {
+	e := evalsOn(t)
+	e.outside = "delivery"
+	e.chats(t, 4, func(i int, s *domain.Span) {
+		s.User = []string{"usr_ann", "usr_ann", "usr_bob", ""}[i]
+		if i == 1 {
+			s.Tags = domain.Pairs{"delivery": "d1"}
+		}
+	})
+	e.clock.Add(time.Hour)
+	who := e.a.token(t, rowsOnly)
+	fill := func(name string) string {
+		set := e.make(t, "/saga/v1/datasets", `{"name":"`+name+`"}`)
+		items := "/saga/v1/datasets/" + set + "/items"
+		e.ask(t, e.dev, "POST", items+"/from-traces", `{"filter":{}}`, 201)
+		e.ask(t, e.dev, "POST", items, `{"items":[{"input":"by hand","person":"usr_ann"},{"input":"of nobody"}]}`, 201)
+		return set
+	}
+	list := func(token, set string) map[string]map[string]any {
+		out := map[string]map[string]any{}
+		for _, v := range e.ask(t, token, "GET", "/saga/v1/datasets/"+set+"/items", "", 200)["items"].([]any) {
+			item := v.(map[string]any)
+			text, err := json.Marshal(item["input"])
+			require.NoError(t, err)
+			out[regexp.MustCompile(`question \d|by hand|of nobody`).FindString(string(text))] = item
+		}
+		require.Len(t, out, 6)
+		return out
+	}
+	one, two := fill("one"), fill("two")
+	items := list(who, one)
+	for name, item := range items {
+		require.NotContains(t, item, "from_trace", name)
+		require.NotContains(t, item, "from_span", name)
+	}
+	ann := items["question 0"]["person"]
+	require.Len(t, ann, 32)
+	require.Equal(t, ann, items["question 1"]["person"])
+	require.Equal(t, ann, items["by hand"]["person"], "a person who is given is hashed as the user of a trace is")
+	require.NotEqual(t, ann, items["question 2"]["person"])
+	require.NotContains(t, items["question 3"], "person")
+	require.NotContains(t, items["of nobody"], "person")
+	require.NotEqual(t, ann, list(who, two)["question 0"]["person"], "each dataset has its own secret")
+	for name, outside := range map[string]bool{"question 0": false, "question 1": true, "by hand": false} {
+		require.Equal(t, outside, items[name]["outside"], name)
+	}
+	require.Equal(t, "c000", list(e.dev, one)["question 0"]["from_trace"])
+	require.NotContains(t, e.s.rows(t, "SELECT item, person FROM {saga}.dataset_item WHERE tenant = '"+e.s.stack.Tenant+"'"), "usr_ann")
+	e.outside = ""
+	items = list(who, one)
+	require.NotContains(t, items["question 1"], "outside", "without the setting nobody knows")
+	require.Equal(t, false, items["by hand"]["outside"])
+	long := `{"items":[{"input":"x","person":"` + strings.Repeat("p", 65) + `"}]}`
+	e.ask(t, e.dev, "POST", "/saga/v1/datasets/"+one+"/items", long, 400)
+
+	at := "/saga/v1/experiments/" + e.make(t, "/saga/v1/experiments", `{"name":"x","dataset":"`+one+`","target":{"name":"fast","system":{"text":"be short"}}}`)
+	e.say(func(int64, string) string { return "an answer" })
+	require.NoError(t, e.h.RunExperiment(t.Context(), strings.TrimPrefix(at, "/saga/v1/experiments/")))
+	got := e.ask(t, who, "GET", at+"?rows=1", "", 200)
+	rows := got["rows"].([]any)
+	require.NotEmpty(t, rows)
+	for _, v := range rows {
+		require.Equal(t, "an answer", v.(map[string]any)["output"])
+		require.NotContains(t, v, "trace")
+	}
+	text, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.NotContains(t, string(text), "be short")
+	require.Contains(t, e.ask(t, e.dev, "GET", at+"?rows=1", "", 200)["rows"].([]any)[0], "trace")
+	e.ask(t, e.a.token(t, runsOnly), "GET", at+"?rows=1", "", 403)
+	for _, path := range []string{"/saga/v1/datasets", "/saga/v1/datasets/" + one, "/saga/v1/datasets/" + one + "/export", "/saga/v1/experiments", "/saga/v1/judges"} {
+		e.ask(t, who, "GET", path, "", 403)
+	}
+	e.ask(t, who, "POST", "/saga/v1/datasets/"+one+"/items", `{"items":[{"input":"x"}]}`, 403)
 }
 
 // Who may run experiments changes no prompt and no judge, and removes nothing.

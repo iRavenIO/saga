@@ -30,7 +30,7 @@ func openFor(t *testing.T, scopes ...string) []string {
 func TestNarrowPermissions(t *testing.T) {
 	doc, err := openapi3.NewLoader().LoadFromFile("../../openapi.yaml")
 	require.NoError(t, err)
-	wide := map[string][]string{"saga.evals.write": openFor(t, "saga.evals.write")}
+	wide := map[string][]string{"saga.evals.write": openFor(t, "saga.evals.write"), "saga.content.read": openFor(t, "saga.content.read", "saga.config.read")}
 	for permission, c := range map[string]struct {
 		beside string
 		routes []string
@@ -38,6 +38,7 @@ func TestNarrowPermissions(t *testing.T) {
 		"saga.experiments.run": {"saga.evals.write", []string{
 			"POST /saga/v1/datasets", "POST /saga/v1/datasets/{id}/items",
 			"POST /saga/v1/experiments", "POST /saga/v1/experiments/{id}/stop", "POST /saga/v1/experiments/{id}/continue"}},
+		"saga.evals.content": {"saga.content.read", []string{"GET /saga/v1/datasets/{id}/items", "GET /saga/v1/experiments/{id}"}},
 	} {
 		got := openFor(t, permission)
 		require.ElementsMatch(t, c.routes, got, permission)

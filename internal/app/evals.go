@@ -42,7 +42,13 @@ func (p *program) evaluations() *evals.Handlers {
 		Kept:     p.contentKept,
 		Huginn:   evals.NewHuginn(p.baseURL, p.evalsKey),
 		Parallel: p.abreast,
-		On:       func(ctx context.Context) (bool, error) { return p.install.On(ctx, "huginn") },
+		OutsideTag: func() string {
+			if !p.settings.Ready() {
+				return ""
+			}
+			return p.settings.Text("saga.evals.outside_tag")
+		},
+		On: func(ctx context.Context) (bool, error) { return p.install.On(ctx, "huginn") },
 	}
 }
 

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/json"
@@ -94,6 +95,26 @@ func (s *Datasets) Get(ctx context.Context, id string) (Dataset, error) {
 		return Dataset{}, ErrNone
 	}
 	return list[0], nil
+}
+
+// Secret gives the key of the hashes that stand for persons in a dataset, and makes it when there is none.
+func (s *Datasets) Secret(ctx context.Context, id string) ([]byte, error) {
+	for _, made := range []bool{false, true} {
+		if made {
+			if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "UPDATE saga_dataset SET secret = ? WHERE tenant_id = ? AND id = ? AND secret = ''",
+				Args: []any{rand.Text() + rand.Text(), s.Tenant, id}}); err != nil {
+				return nil, err
+			}
+		}
+		if key, there, err := exists(ctx, s.DB, "SELECT secret FROM saga_dataset WHERE tenant_id = ? AND id = ?", s.Tenant, id); err != nil {
+			return nil, err
+		} else if !there {
+			return nil, ErrNone
+		} else if key != "" {
+			return []byte(key), nil
+		}
+	}
+	return nil, ErrNone
 }
 
 // Create writes a new, empty dataset.

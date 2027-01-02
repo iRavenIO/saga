@@ -40,6 +40,9 @@ func Settings() *settings.Set {
 		number("saga.share.hours", 24, 1, 168),
 		{Name: "saga.evals.key", Type: "secret", WriteRole: "admin"},
 		number("saga.evals.parallel", 4, 1, 64),
+		// The tag of a call in a run that a delivery from outside started. While it is empty nobody is told of an item made from a
+		// trace whether it came from outside.
+		{Name: "saga.evals.outside_tag", Type: "text", Default: "", WriteRole: "admin"},
 		// How many records may wait for the ledger before an act that needs one is refused.
 		number("saga.ledger.waiting", tell.Most, 1000, 1_000_000),
 		{Name: "saga.grafana.enabled", Type: "bool", Default: false, WriteRole: "admin"},

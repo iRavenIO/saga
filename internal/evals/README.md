@@ -42,6 +42,9 @@ The evals service: score configs, review queues, prompts, datasets, judges and e
 - A judge moves on only past spans that it handled. When the ceiling is reached it waits until the time that Huginn named.
 - An experiment that is stopped keeps its good rows. `continue` calls only the others.
 - Every call of an experiment or a judge says `odin-cache: no-store`: two tries of an item are two answers.
+- `saga.experiments.run` and `saga.evals.content` are for keys of programs. The first makes, stops and continues experiments, makes datasets and adds items. The second reads items and rows, and gets no id of a trace.
+- An item says whose it is as `person`, a hash with a secret of its dataset, so that it cannot be joined with another dataset. Of a person who is sent with an item only the hash is kept.
+- An item says `outside` when its call carries the tag named in `saga.evals.outside_tag`. It says nothing while the setting is empty or the trace is not stored any more.
 - The system text of an experiment is given only in the answer about that experiment, and only to a caller with `saga.content.read`. Everywhere else stands its SHA-256.
 - An experiment that uses what release 0.6 does not know is stored so that such a copy cannot run it: it fails there with `part_missing` and makes no call (`storedTarget`).
 - Items of one session, one trace, one given group or one first question have one group, a hash. A dataset is cut into parts by group (`domain.PartOf`), never by item. An item without a group is never run: it could be in any part.

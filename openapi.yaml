@@ -1130,9 +1130,10 @@ paths:
   /saga/v1/datasets/{id}/items:
     get:
       operationId: listDatasetItems
-      summary: The items of a version (saga.content.read)
+      summary: The items of a version (saga.content.read or saga.evals.content)
       description: >-
-        A page can hold fewer items than its limit when they are large.
+        A page can hold fewer items than its limit when they are large. Without saga.content.read no item says from_trace and
+        from_span.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: version, in: query, required: false, schema: { type: integer, minimum: 0 } }
@@ -1365,10 +1366,10 @@ paths:
   /saga/v1/experiments/{id}:
     get:
       operationId: getExperiment
-      summary: One experiment (saga.config.read); its rows need saga.traces.read, and their output saga.content.read
+      summary: One experiment (saga.config.read or saga.evals.content); its rows need saga.traces.read, and their output saga.content.read, or both saga.evals.content
       description: >-
         The text of target.system is in the answer only for a caller who holds saga.content.read. Everybody else gets
-        target.system_sha256.
+        target.system_sha256. Without saga.traces.read no row names its trace, and made_by is empty.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: rows, in: query, required: false, schema: { type: string, enum: ["1"] } }
@@ -2419,7 +2420,7 @@ components:
         held_out: { $ref: "#/components/schemas/Parts" }
     DatasetItem:
       type: object
-      required: [id, version, input, expected, meta, from_trace, from_span, added_at, group]
+      required: [id, version, input, expected, meta, added_at, group]
       additionalProperties: false
       properties:
         id: { type: string }
@@ -2431,6 +2432,8 @@ components:
         from_span: { type: string }
         added_at: { type: string, format: date-time }
         group: { type: string, description: a hash that items of one session or one question share }
+        person: { type: string, description: a hash of whom the item is about; it means nothing in another dataset and is absent when nobody is known }
+        outside: { type: boolean, description: whether the call carried the tag of saga.evals.outside_tag; absent when that is not known }
     DatasetItemList:
       type: object
       required: [items, next_cursor, version]
@@ -2448,6 +2451,7 @@ components:
         expected: { type: [object, array, string] }
         meta: { type: object }
         group: { type: string, maxLength: 200, description: items with the same text are one case; without it those with the same first question are }
+        person: { type: string, maxLength: 64, description: an id of whom the item is about; only a hash of it is kept }
     NewDatasetItems:
       type: object
       required: [items]
@@ -2620,7 +2624,7 @@ components:
         next_cursor: { type: [string, "null"] }
     ExperimentRow:
       type: object
-      required: [item, trace, ms, credits, error, scores, at]
+      required: [item, ms, credits, error, scores, at]
       additionalProperties: false
       properties:
         item: { type: string }
