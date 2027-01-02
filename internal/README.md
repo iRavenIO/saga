@@ -8,6 +8,7 @@ All Go code of Saga except the program and the settings. Go lets no other module
 | [`domain`](domain/README.md) | types and rules with no store and no HTTP |
 | [`content`](content/README.md) | cuts and masks text |
 | [`ingest`](ingest/README.md) | takes spans, scores and media from programs; writes spans from the queue |
+| [`ledger`](ledger/README.md) | tells Vör, the ledger, of each judge and each prompt that changes |
 | [`query`](query/README.md) | the routes of the query service |
 | [`chq`](chq/README.md) | every ClickHouse statement |
 | [`store`](store/README.md) | every rqlite statement |

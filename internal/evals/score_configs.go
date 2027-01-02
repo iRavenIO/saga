@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/iRavenIO/odin/pkg/httpx"
+	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/saga/internal/domain"
 	"github.com/iRavenIO/saga/internal/store"
 )
@@ -119,6 +120,13 @@ func (h *Handlers) getConfig(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handlers) createConfig(w http.ResponseWriter, r *http.Request) error {
+	if id, ok := once.Found(r.Context()); ok {
+		v, err := h.Configs.Get(r.Context(), id)
+		if err != nil {
+			return fault(err, "")
+		}
+		return httpx.JSON(w, http.StatusCreated, showConfig(v))
+	}
 	var in newConfig
 	if err := decode(r, &in); err != nil {
 		return err

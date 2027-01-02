@@ -9,6 +9,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/settings"
 	"github.com/iRavenIO/saga/internal/chq"
 	"github.com/iRavenIO/saga/internal/evals"
+	"github.com/iRavenIO/saga/internal/ledger"
 	"github.com/iRavenIO/saga/internal/opened"
 	"github.com/iRavenIO/saga/internal/store"
 )
@@ -17,7 +18,12 @@ import (
 func (p *program) evaluations() *evals.Handlers {
 	trace := &traceConn{p: p}
 	reader := &chq.Reader{Conn: trace.querier, Tenant: p.tenant, In: p.name, Limits: chq.ReadLimits, Clock: clock.System{}}
+	told := ledger.Ledger{Installation: p.tenant}
+	if p.teller != nil {
+		told.Teller = p.teller
+	}
 	return &evals.Handlers{
+		Ledger:      told,
 		Record:      &opened.Record{Events: p.queue, Clock: clock.System{}, Whose: reader.Whose},
 		Tenant:      p.tenant,
 		Clock:       clock.System{},

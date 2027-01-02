@@ -16,6 +16,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/credential"
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
+	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/saga/internal/chq"
 	"github.com/iRavenIO/saga/internal/domain"
 	"github.com/iRavenIO/saga/internal/store"
@@ -169,6 +170,13 @@ func checkDataset(name, description string, held *domain.Parts) error {
 }
 
 func (h *Handlers) createDataset(w http.ResponseWriter, r *http.Request) error {
+	if id, ok := once.Found(r.Context()); ok {
+		v, err := h.Datasets.Get(r.Context(), id)
+		if err != nil {
+			return datasetFault(err)
+		}
+		return httpx.JSON(w, http.StatusCreated, showDataset(v))
+	}
 	var in struct {
 		Name        string `json:"name"`
 		Description string `json:"description"`

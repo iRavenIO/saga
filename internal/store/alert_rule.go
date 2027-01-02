@@ -165,7 +165,7 @@ func (s *AlertRules) Create(ctx context.Context, r domain.AlertRule, by queue.Ac
 	}
 	id, now := ids.New("arl"), s.Clock.Now().UnixMilli()
 	// The count is part of the insert, so that two requests at once cannot both take the last place.
-	err = makes(ctx, s.DB, id, rq.Stmt{SQL: "INSERT INTO saga_alert_rule (id, title, measure, filter, window_minutes, for_minutes, op, threshold," +
+	err = makesRow(ctx, s.DB, "saga_alert_rule", id, rq.Stmt{SQL: "INSERT INTO saga_alert_rule (id, title, measure, filter, window_minutes, for_minutes, op, threshold," +
 		" severity, enabled, tenant_id, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?" +
 		" WHERE (SELECT count(*) FROM saga_alert_rule WHERE tenant_id = ?) < ? ON CONFLICT (id) DO NOTHING",
 		Args: []any{id, r.Title, r.Measure, string(filter), r.Window, r.For, r.Op, r.Threshold, r.Severity, r.Enabled, s.Tenant, now, now,
@@ -248,6 +248,9 @@ func (s *AlertRules) Change(ctx context.Context, id string, version int64, edit 
 func (s *AlertRules) Delete(ctx context.Context, id string, by queue.Actor) error {
 	was, err := s.Get(ctx, id)
 	if err != nil {
+		return err
+	}
+	if err := forget(ctx, s.DB, s.Clock, id); err != nil {
 		return err
 	}
 	stmts := []rq.Stmt{s.note(AlertNews{Rule: id, What: "deleted", Data: about(id, nil), Actor: by}, s.rule(id, ""))}

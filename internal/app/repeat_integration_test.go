@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,13 +17,17 @@ import (
 
 	"github.com/iRavenIO/odin/pkg/cache"
 	"github.com/iRavenIO/odin/pkg/clock"
+	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/odin/pkg/rq"
 	"github.com/iRavenIO/saga/internal/chq"
 	"github.com/iRavenIO/saga/internal/domain"
+	"github.com/iRavenIO/saga/internal/ledger"
+	"github.com/iRavenIO/saga/internal/ledger/ledgertest"
 	"github.com/iRavenIO/saga/internal/store"
+	"github.com/iRavenIO/vor/tell"
 )
 
 // limits are those of a service: the Idempotency-Keys are in the cache and in rqlite.
@@ -103,6 +109,89 @@ func TestRepeat_NothingIsMadeTwice(t *testing.T) {
 	_, err := (&store.Deletions{DB: e.s.db, Tenant: e.s.stack.Tenant, Clock: clock.System{}}).RemovePerson(t.Context(), person)
 	require.NoError(t, err)
 	require.Empty(t, read(t, e.s.db, mine))
+}
+
+// A thing with a name of its own is made once too, and when it is deleted no kept answer names it.
+func TestRepeat_AfterTheDeletion(t *testing.T) {
+	e := evalsOn(t)
+	e.queries.Rules = &store.AlertRules{DB: e.s.db, Tenant: e.s.stack.Tenant, Clock: clock.System{}}
+	who := e.issuer.Token(t, m{"sub": ids.New("usr"), "role": "admin"})
+	set, config := e.make(t, "/saga/v1/datasets", `{"name":"d"}`), e.config(t, "quality")
+	for _, c := range []struct {
+		name, path, body string
+		api              *api
+	}{
+		{"dataset", "/saga/v1/datasets", `{"name":"secret name"}`, e.a},
+		{"config", "/saga/v1/score-configs", `{"name":"secret name","type":"boolean"}`, e.a},
+		{"queue", "/saga/v1/review-queues", `{"name":"secret name","configs":["` + config + `"],"filter":{}}`, e.a},
+		{"judge", "/saga/v1/judges", `{"name":"secret name","model_name":"fast","instruction":"i","config":"` + config + `","filter":{}}`, e.a},
+		{"experiment", "/saga/v1/experiments", `{"name":"secret name","dataset":"` + set + `","target":{"name":"fast"}}`, e.a},
+		{"view", "/saga/v1/views", `{"name":"secret name","page":"traces","filter":{}}`, e.api},
+		{"rule", "/saga/v1/alert-rules", strings.Replace(newRule, `"title":"`, `"title":"secret name `, 1), e.api},
+		{"prompt", "/saga/v1/admin/prompts", `{"name":"secret-name","kind":"text"}`, e.a},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			first := again(t, c.api, who, c.name, c.path, c.body)
+			e.s.breakOff(t)
+			require.JSONEq(t, first, again(t, c.api, who, c.name, c.path, c.body))
+			if c.name == "prompt" {
+				return // it is never deleted
+			}
+			var made struct {
+				ID string `json:"id"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(first), &made))
+			e.s.breakOff(t)
+			again(t, c.api, who, c.name, c.path, c.body) // so that an answer is kept
+			if c.name == "experiment" {
+				status, answer := c.api.do(t, who, "POST", c.path+"/"+made.ID+"/stop", "")
+				require.Equal(t, 200, status, answer)
+			}
+			status, answer := c.api.do(t, who, "DELETE", c.path+"/"+made.ID, "")
+			require.Equal(t, 204, status, answer)
+			require.Empty(t, read(t, e.s.db, "SELECT place FROM saga_request_key WHERE answer IS NOT NULL AND made = '"+made.ID+"'"))
+			status, answer = c.api.do(t, who, "POST", c.path, c.body, "Idempotency-Key", c.name)
+			require.Equal(t, 404, status, answer)
+		})
+	}
+}
+
+// A judge and a prompt change only when the ledger can be told of it first.
+func TestLedger_JudgesAndPrompts(t *testing.T) {
+	e := evalsOn(t)
+	b := &ledgertest.Book{}
+	e.h.Ledger = ledger.Ledger{Teller: b, Installation: e.s.stack.Tenant}
+	config := e.config(t, "quality")
+	id := e.judge(t, config, "")
+	at, prompts := "/saga/v1/judges/"+id, "/saga/v1/admin/prompts"
+	e.ask(t, e.dev, "POST", prompts, `{"name":"p","kind":"text"}`, 201)
+	b.Refuse = errs.New(tell.NotRecorded)
+	e.ask(t, e.dev, "PATCH", at, `{"version":1,"name":"other"}`, 503)
+	e.ask(t, e.dev, "DELETE", at, "", 503)
+	e.ask(t, e.dev, "POST", prompts+"/p/versions", `{"body":"hello"}`, 503)
+	require.Empty(t, read(t, e.s.db, "SELECT made_with FROM saga_prompt_version"))
+	b.Refuse = nil
+	e.ask(t, e.dev, "POST", prompts+"/p/versions", `{"body":"hello"}`, 201)
+	e.ask(t, e.dev, "PUT", prompts+"/p/labels/live", `{"version":1}`, 200)
+	e.ask(t, e.dev, "PUT", prompts+"/p/labels/live", `{"version":9}`, 404)
+	e.ask(t, e.dev, "DELETE", prompts+"/p/labels/live", "", 204)
+	e.ask(t, e.dev, "PATCH", at, `{"version":1,"name":"other"}`, 200)
+	e.ask(t, e.dev, "PATCH", at, `{"version":1,"name":"again"}`, 409)
+	e.ask(t, e.dev, "DELETE", at, "", 204)
+	e.ask(t, e.dev, "DELETE", at, "", 404)
+	var told []string
+	for _, a := range b.Acts() {
+		text, err := ledgertest.Text(a.End)
+		require.NoError(t, err)
+		for _, secret := range []string{"hello", "other", "quality", "live"} {
+			require.NotContains(t, text, secret)
+		}
+		got := regexp.MustCompile(`"(judge|prompt|made|changed|removed|version|label_set|label_removed)"`).FindAllString(text, -1)
+		slices.Sort(got)
+		told = append(told, strings.Join(got, " ")+map[bool]string{true: " failed"}[a.Err != nil])
+	}
+	require.Equal(t, []string{`"judge" "made" "version"`, `"prompt" "version" "version"`, `"label_set" "prompt" "version"`, `"label_set" "prompt" failed`,
+		`"label_removed" "prompt"`, `"changed" "judge" "version"`, `"changed" "judge" failed`, `"judge" "removed"`}, told)
 }
 
 func TestRepeat_Experiment_AsksTheModelOnce(t *testing.T) {

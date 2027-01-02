@@ -119,7 +119,7 @@ func (s *ScoreConfigs) Create(ctx context.Context, c ScoreConfig) (ScoreConfig, 
 	c.ID = ids.New("scc")
 	now := s.Clock.Now().UnixMilli()
 	// The count and the name are part of the insert, so that two requests at once cannot both have them.
-	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO saga_score_config (id, name, type, min, max, categories, description, tenant_id, created_at, updated_at)" +
+	err := makesRow(ctx, s.DB, "saga_score_config", c.ID, rq.Stmt{SQL: "INSERT INTO saga_score_config (id, name, type, min, max, categories, description, tenant_id, created_at, updated_at)" +
 		" SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM saga_score_config WHERE tenant_id = ?) < ? ON CONFLICT DO NOTHING",
 		Args: []any{c.ID, c.Name, c.Type, bound(c.Min), bound(c.Max), words(c.Categories), c.Description, s.Tenant, now, now, s.Tenant, MostScoreConfigs}})
 	if err != nil {
@@ -166,6 +166,9 @@ func (s *ScoreConfigs) Change(ctx context.Context, id string, version int64, edi
 // Delete removes a config that no review queue and no judge names. Its scores keep their name and value.
 func (s *ScoreConfigs) Delete(ctx context.Context, id string) error {
 	if _, err := s.Get(ctx, id); err != nil {
+		return err
+	}
+	if err := forget(ctx, s.DB, s.Clock, id); err != nil {
 		return err
 	}
 	const byQueue = "SELECT q.id FROM saga_review_queue AS q, json_each(q.configs) AS c WHERE q.tenant_id = ? AND c.value = ?"

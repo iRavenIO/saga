@@ -99,7 +99,7 @@ func (s *Datasets) Get(ctx context.Context, id string) (Dataset, error) {
 // Create writes a new, empty dataset.
 func (s *Datasets) Create(ctx context.Context, name, description string, held *domain.Parts) (Dataset, error) {
 	id, now := ids.New("dts"), s.Clock.Now().UnixMilli()
-	if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO saga_dataset (id, name, description, held_out, tenant_id, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?" +
+	if err := makesRow(ctx, s.DB, "saga_dataset", id, rq.Stmt{SQL: "INSERT INTO saga_dataset (id, name, description, held_out, tenant_id, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?" +
 		" WHERE (SELECT count(*) FROM saga_dataset WHERE tenant_id = ?) < ? ON CONFLICT DO NOTHING",
 		Args: []any{id, name, description, partsText(held), s.Tenant, now, now, s.Tenant, MostDatasets}}); err != nil {
 		return Dataset{}, err
@@ -139,6 +139,9 @@ func (s *Datasets) Change(ctx context.Context, id string, version int64, edit fu
 // Delete removes a dataset that no experiment names. Its items are in the trace store.
 func (s *Datasets) Delete(ctx context.Context, id string) error {
 	if _, err := s.Get(ctx, id); err != nil {
+		return err
+	}
+	if err := forget(ctx, s.DB, s.Clock, id); err != nil {
 		return err
 	}
 	const by = "SELECT id FROM saga_experiment WHERE tenant_id = ? AND dataset = ?"

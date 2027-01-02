@@ -2,6 +2,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,6 +42,8 @@ import (
 	"github.com/iRavenIO/saga/internal/query"
 	"github.com/iRavenIO/saga/internal/retain"
 	"github.com/iRavenIO/saga/internal/store"
+	"github.com/iRavenIO/vor/send"
+	"github.com/iRavenIO/vor/tell"
 )
 
 const (
@@ -68,13 +71,18 @@ type boot struct {
 	baseURL, tenant, dbURL, cacheURL, queueURL string
 	keyURL, keyRole, keyTokenFile              string
 	httpAddr, internalAddr                     string
-	proxies                                    int
-	debug                                      bool
+	// Where Vör is, the folder in which the records for it wait, and the file with the key that sends them.
+	vorURL, vorDir, vorTokenFile string
+	proxies                      int
+	debug                        bool
 }
 
 func readBoot(get func(string) string) (boot, error) {
 	b := boot{
 		keyTokenFile: get("ODIN_KEYSERVICE_TOKEN_FILE"),
+		vorURL:       get("ODIN_VOR_URL"),
+		vorDir:       cmp.Or(get("ODIN_VOR_DIR"), "/var/lib/odin/vor"),
+		vorTokenFile: cmp.Or(get("ODIN_VOR_TOKEN_FILE"), "/var/run/odin/vor.token"),
 		httpAddr:     ":8080",
 		internalAddr: ":8081",
 		proxies:      1,
@@ -130,6 +138,7 @@ type program struct {
 	queue    *queue.Conn
 	sealer   *sealer.Sealer
 	install  *install.Reader
+	teller   *tell.Teller
 	keys     *once.Keeper
 	files    fs.FS
 	settings *settings.Set
@@ -172,10 +181,15 @@ func (p *program) open() (err error) {
 		return err
 	}
 	p.files = root.Migrations
-	return nil
+	p.teller, err = tell.New(tell.Options{Service: product, Dir: p.vorDir, Address: cmp.Or(p.vorURL, p.baseURL), Audience: p.baseURL,
+		Credential: send.TokenFile(p.vorTokenFile), Install: p.install, Most: func() int64 { return p.settings.Int("saga.ledger.waiting") }})
+	return err
 }
 
 func (p *program) close() {
+	if p.teller != nil {
+		_ = p.teller.Close()
+	}
 	if p.queue != nil {
 		p.queue.Close()
 	}
@@ -484,6 +498,8 @@ func (p *program) serve(ctx context.Context) error {
 	if e := p.evals; e != nil {
 		metrics.Gauge("saga_judge_scores_total", func() float64 { return float64(e.Judged.Load()) })
 		metrics.Gauge("saga_judge_failed_total", func() float64 { return float64(e.Unjudged.Load()) })
+		// Only this service tells the ledger of something, and needs a folder for it.
+		work.Go(func() { p.teller.Run(background) })
 		// It ends with ctx and not with the requests, so that another copy goes on with an experiment at once.
 		work.Go(func() { e.Run(ctx, ready.Load) })
 	}

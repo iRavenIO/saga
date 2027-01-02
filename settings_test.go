@@ -23,6 +23,7 @@ func TestSettings_MatchSpec(t *testing.T) {
 	add("saga.share.hours", "number", 24, n(1), n(168))
 	add("saga.evals.key", "secret", nil, nil, nil)
 	add("saga.evals.parallel", "number", 4, n(1), n(64))
+	add("saga.ledger.waiting", "number", 100000, n(1000), n(1000000))
 	add("saga.grafana.enabled", "bool", false, nil, nil)
 	add("saga.grafana.clickhouse_password", "secret", nil, nil, nil)
 	capture := want["saga.capture"]

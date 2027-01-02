@@ -24,6 +24,7 @@ import (
 	"github.com/iRavenIO/saga/internal/chq"
 	"github.com/iRavenIO/saga/internal/domain"
 	"github.com/iRavenIO/saga/internal/ingest"
+	"github.com/iRavenIO/saga/internal/ledger"
 	"github.com/iRavenIO/saga/internal/opened"
 	"github.com/iRavenIO/saga/internal/store"
 )
@@ -62,6 +63,8 @@ type Handlers struct {
 	// Cache holds the published prompts, the locks of the work and what is known of the ceiling.
 	Cache  cache.Client
 	Events queue.Publisher
+	// Ledger is told of each judge and each prompt that changes.
+	Ledger ledger.Ledger
 	// Record takes who gets the content of a trace of somebody else.
 	Record *opened.Record
 	// Kept says whether any content is kept.
