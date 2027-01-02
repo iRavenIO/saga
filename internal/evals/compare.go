@@ -2,6 +2,7 @@ package evals
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -93,6 +94,8 @@ func alike(before, after []store.Experiment) error {
 			return notComparable("settings")
 		case !slices.Equal(sorted(e.Judges), sorted(first.Judges)):
 			return notComparable("judges")
+		case !same(byConfig(e.Checks), byConfig(first.Checks)):
+			return notComparable("checks")
 		case e.State != store.Finished:
 			return notComparable("state")
 		}
@@ -105,6 +108,12 @@ func alike(before, after []store.Experiment) error {
 		}
 	}
 	return nil
+}
+
+func byConfig(list []store.Check) []store.Check {
+	return slices.SortedFunc(slices.Values(list), func(a, b store.Check) int {
+		return cmp.Or(cmp.Compare(a.Config, b.Config), cmp.Compare(a.Kind, b.Kind))
+	})
 }
 
 // sideShown is what stands beside the result, so that a version that is only longer or dearer is seen.
@@ -140,11 +149,17 @@ func (h *Handlers) result(r *http.Request, before, after []store.Experiment, out
 	for i, e := range all {
 		list[i] = e.ID
 	}
-	scores, err := h.Traces.OwnScores(ctx, list, config.ID, before[0].Judges)
+	var kinds []string
+	for _, c := range before[0].Checks {
+		if c.Config == config.ID {
+			kinds = append(kinds, c.Kind)
+		}
+	}
+	scores, err := h.Traces.OwnScores(ctx, list, config.ID, before[0].Judges, kinds)
 	if err != nil {
 		return err
 	}
-	by, err := h.counts(r, before[0].Judges, config.ID, scores)
+	by, err := h.counts(r, before[0].Judges, kinds, config.ID, scores)
 	if err != nil {
 		return err
 	}
@@ -158,7 +173,7 @@ func (h *Handlers) result(r *http.Request, before, after []store.Experiment, out
 	}
 	c := counting{groups: groups, rows: rows, scores: map[string]float64{}, lower: lower, config: config}
 	for _, s := range scores {
-		if s.Judge == by {
+		if s.By == by {
 			c.scores[s.Trace] = s.Value
 		}
 	}
@@ -170,6 +185,9 @@ func (h *Handlers) result(r *http.Request, before, after []store.Experiment, out
 	asked.LowerIsBetter, asked.OneIn, asked.Source = lower, chance.Bar(1), chance.FromUncheckedJudge
 	asked.Numeric = config.Type == domain.ScoreNumber
 	asked.OldText = before[0].Target.System != after[0].Target.System // until the judge reads neither
+	if slices.Contains(kinds, by) {
+		asked.Source, asked.OldText = chance.FromCheck, false
+	}
 	asked.Seed = append(slices.Sorted(slices.Values(first)), slices.Sorted(slices.Values(second))...)
 	out["result"] = chance.Judge(asked)
 	for name, side := range map[string][]string{"before": first, "after": second} {
@@ -189,11 +207,14 @@ func (h *Handlers) result(r *http.Request, before, after []store.Experiment, out
 	return nil
 }
 
-// counts finds the judge whose scores count. One that was removed or got another config since is known by its scores.
-func (h *Handlers) counts(r *http.Request, judges []string, config string, scores []chq.OwnScore) (string, error) {
+// counts finds the judge, or the kind of the check, whose scores count. One that was removed or got another config since is known by its scores.
+func (h *Handlers) counts(r *http.Request, judges, checks []string, config string, scores []chq.OwnScore) (string, error) {
 	gives := map[string]bool{}
 	for _, s := range scores {
-		gives[s.Judge] = true
+		gives[s.By] = true
+	}
+	for _, kind := range checks {
+		gives[kind] = true
 	}
 	for _, id := range judges {
 		j, err := h.Judges.Get(r.Context(), id)

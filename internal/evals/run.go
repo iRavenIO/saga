@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/queue"
 	"github.com/iRavenIO/saga/internal/chq"
 	"github.com/iRavenIO/saga/internal/domain"
+	"github.com/iRavenIO/saga/internal/ingest"
 	"github.com/iRavenIO/saga/internal/store"
 )
 
@@ -203,6 +206,15 @@ func (x *running) prepare(ctx context.Context) error {
 		}
 		x.judges = append(x.judges, judging{j, c})
 	}
+	for _, c := range x.e.Checks {
+		config, err := h.Configs.Get(ctx, c.Config)
+		if err != nil {
+			return err
+		}
+		if config.Type != domain.ScoreBoolean {
+			return store.ErrNone // it was changed before it had a score
+		}
+	}
 	var err error
 	x.spans, err = h.Write(ctx)
 	return err
@@ -323,6 +335,20 @@ func (x *running) item(ctx context.Context, i chq.Item) {
 		}
 	}
 	if row.Error == "" && domain.ValidID(row.Trace) {
+		for _, c := range x.e.Checks {
+			holds, there := holdsExpected(row.Output, answerOf(i.Expected))
+			if !there {
+				continue
+			}
+			if _, err := x.h.Give(ctx, ingest.By{Source: "check", Author: c.Kind},
+				[]ingest.Given{{Trace: row.Trace, Config: c.Config, Value: json.RawMessage(strconv.FormatBool(holds))}}); err != nil {
+				if ctx.Err() != nil {
+					x.end(err)
+					return
+				}
+				x.h.Unjudged.Add(1) // the row is without this score
+			}
+		}
 		for _, j := range x.judges {
 			v, err := x.h.try(ctx, j.Judge, j.config, subject{Trace: row.Trace, Item: i.ID}, i.Input, row.Output, answerOf(i.Expected))
 			if err == nil {
@@ -352,6 +378,13 @@ func (x *running) item(ctx context.Context, i chq.Item) {
 	if tell {
 		_ = x.h.Experiments.Count(ctx, x.e.ID, total, done, fails, skipped)
 	}
+}
+
+// holdsExpected tells whether an answer holds the expected text, whatever its case and white space. there is false when nothing is
+// expected.
+func holdsExpected(answer, expected string) (holds, there bool) {
+	expected = domain.Fold(expected)
+	return expected != "" && strings.Contains(domain.Fold(answer), expected), expected != ""
 }
 
 // request makes the body of the call for an item, or says why there is none.

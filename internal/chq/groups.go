@@ -116,26 +116,26 @@ func (s Spans) SetGroups(ctx context.Context, tenant string, items []Grouped) er
 	return s.mutate(ctx, "dataset_item", "groups", commands, nil, nil)
 }
 
-// OwnScore is a score that a judge of an experiment gave to one of its traces.
+// OwnScore is a score that a judge or a check of an experiment gave to one of its traces. By is the judge, or the kind of the check.
 type OwnScore struct {
-	Trace, Judge string
-	Value        float64
+	Trace, By string
+	Value     float64
 }
 
 func (r *Reader) tracesIn(a *args, experiments []string) string {
 	return "trace IN (SELECT trace FROM {saga}.experiment_row FINAL WHERE tenant = " + a.text(r.Tenant) + " AND experiment IN " + a.list(experiments) + " AND trace != '')"
 }
 
-// OwnScores gives the scores of one config that these judges gave to the calls of these experiments. What a person or a
+// OwnScores gives the scores of one config that these judges and kinds of checks gave to the calls of these experiments. What a person or a
 // program wrote on the same traces is not among them.
-func (r *Reader) OwnScores(ctx context.Context, experiments []string, config string, judges []string) ([]OwnScore, error) {
+func (r *Reader) OwnScores(ctx context.Context, experiments []string, config string, judges, checks []string) ([]OwnScore, error) {
 	var a args
 	var out []OwnScore
-	q := "SELECT trace, judge, argMax(value_number, (at, id)) FROM {saga}.score FINAL WHERE tenant = " + a.text(r.Tenant) + " AND removed = 0 AND span = '' AND source = 'judge'" +
-		" AND config = " + a.text(config) + " AND has(" + a.list(judges) + ", judge) AND " + r.tracesIn(&a, experiments) + " GROUP BY trace, judge"
+	q := "SELECT trace, if(source = 'check', author, judge) AS giver, argMax(value_number, (at, id)) FROM {saga}.score FINAL WHERE tenant = " + a.text(r.Tenant) + " AND removed = 0 AND span = ''" +
+		" AND config = " + a.text(config) + " AND (source = 'judge' AND has(" + a.list(judges) + ", judge) OR source = 'check' AND has(" + a.list(checks) + ", author)) AND " + r.tracesIn(&a, experiments) + " GROUP BY trace, giver"
 	err := r.each(ctx, q, a, func(rows driver.Rows) error {
 		var s OwnScore
-		err := rows.Scan(&s.Trace, &s.Judge, &s.Value)
+		err := rows.Scan(&s.Trace, &s.By, &s.Value)
 		out = append(out, s)
 		return err
 	})
