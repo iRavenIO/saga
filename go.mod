@@ -6,7 +6,7 @@ require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.52.0
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/iRavenIO/aviary/go/record v0.1.1-0.20270102060449-1f84f0e3c8a8
-	github.com/iRavenIO/odin v0.0.0-20270102130001-def2538059d0
+	github.com/iRavenIO/odin v0.0.0-20270102133215-ce3396aa1d8b
 	github.com/iRavenIO/vor v0.0.0-20270102122232-d8636e0e343f
 	github.com/nats-io/nats.go v1.56.0
 	github.com/stretchr/testify v1.12.1

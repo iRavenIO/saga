@@ -39,6 +39,8 @@ const (
 	// Each of these lacks one half of the right to read a trace with its content.
 	evalsTraces  = "evals-and-traces-of-the-test"
 	evalsContent = "evals-and-content-of-the-test"
+	// Who runs experiments and changes nothing else.
+	runsOnly = "runs-only-of-the-test"
 )
 
 func init() {
@@ -46,6 +48,7 @@ func init() {
 	authz.RegisterRole(contentOnly, "saga.content.read", "saga.config.read", "saga.traces.read")
 	authz.RegisterRole(evalsOnly, "saga.evals.write", "saga.config.read")
 	authz.RegisterRole(evalsTraces, "saga.evals.write", "saga.config.read", "saga.traces.read")
+	authz.RegisterRole(runsOnly, "saga.experiments.run", "saga.config.read")
 	authz.RegisterRole(evalsContent, "saga.evals.write", "saga.config.read", "saga.content.read")
 }
 
@@ -562,6 +565,31 @@ func TestJudge_TryAndRights(t *testing.T) {
 	e.keyOff.Store(false)
 	e.h.Kept = func() bool { return false }
 	e.ask(t, e.dev, "PATCH", "/saga/v1/judges/"+id, on, 409)
+}
+
+// Who may run experiments changes no prompt and no judge, and removes nothing.
+func TestExperiment_ByWhoOnlyRunsThem(t *testing.T) {
+	e := evalsOn(t)
+	who := e.a.token(t, runsOnly)
+	e.ask(t, e.dev, "POST", "/saga/v1/admin/prompts", `{"name":"p","kind":"text"}`, 201)
+	e.ask(t, e.dev, "POST", "/saga/v1/admin/prompts/p/versions", `{"body":"hello"}`, 201)
+	judge := e.judge(t, e.config(t, "quality"), "")
+	set := e.ask(t, who, "POST", "/saga/v1/datasets", `{"name":"d"}`, 201)["id"].(string)
+	items := "/saga/v1/datasets/" + set + "/items"
+	item := e.ask(t, who, "POST", items, `{"items":[{"input":"one"}]}`, 201)["ids"].([]any)[0].(string)
+	at := "/saga/v1/experiments"
+	id := e.ask(t, who, "POST", at, `{"name":"x","dataset":"`+set+`","target":{"name":"fast"},"judges":["`+judge+`"]}`, 201)["id"].(string)
+	e.ask(t, who, "POST", at+"/"+id+"/stop", "", 200)
+	e.ask(t, who, "POST", at+"/"+id+"/continue", "", 200)
+	e.ask(t, who, "GET", at+"/"+id, "", 200)
+	for _, c := range [][3]string{
+		{"POST", "/saga/v1/admin/prompts/p/versions", `{"body":"other"}`}, {"PUT", "/saga/v1/admin/prompts/p/labels/live", `{"version":1}`},
+		{"PATCH", "/saga/v1/judges/" + judge, `{"version":1,"name":"n"}`}, {"PATCH", "/saga/v1/datasets/" + set, `{"version":1,"name":"n"}`},
+		{"DELETE", "/saga/v1/judges/" + judge, ""}, {"DELETE", "/saga/v1/datasets/" + set, ""}, {"DELETE", items + "/" + item, ""},
+		{"DELETE", at + "/" + id, ""}, {"GET", items, ""},
+	} {
+		e.ask(t, who, c[0], c[1], c[2], 403)
+	}
 }
 
 func TestExperiment_RunStopContinueCompare(t *testing.T) {
