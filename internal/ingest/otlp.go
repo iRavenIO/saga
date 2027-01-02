@@ -108,7 +108,7 @@ func readOTLP(r *http.Request, asJSON bool) ([]*otlp.Span, error) {
 	spans, err := otlp.Decode(body, asJSON, mostSpanBytes)
 	var bound *otlp.Bound
 	switch {
-	case err == nil:
+	case err == nil && !body.broken:
 		return spans, nil
 	case sent.over || body.over || errors.Is(err, otlp.ErrTooLarge):
 		return nil, tooLarge
