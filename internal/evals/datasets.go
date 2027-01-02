@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -24,6 +27,7 @@ import (
 
 const (
 	mostItems     = 1000
+	mostPerson    = 64
 	mostItemBytes = 8 << 20
 	mostSpans     = 10_000
 	someSpans     = 1000
@@ -67,10 +71,12 @@ type datasetItem struct {
 	Input     json.RawMessage `json:"input"`
 	Expected  json.RawMessage `json:"expected"`
 	Meta      json.RawMessage `json:"meta"`
-	FromTrace string          `json:"from_trace"`
-	FromSpan  string          `json:"from_span"`
+	FromTrace *string         `json:"from_trace,omitempty"`
+	FromSpan  *string         `json:"from_span,omitempty"`
 	AddedAt   time.Time       `json:"added_at"`
 	Group     string          `json:"group"`
+	Person    string          `json:"person,omitempty"`
+	Outside   *bool           `json:"outside,omitempty"`
 }
 
 // shown is a side of an item in an answer: an object or a list as it is, and everything else as a text.
@@ -97,7 +103,7 @@ func kept(raw json.RawMessage) (string, bool) {
 }
 
 func showDatasetItem(i chq.Item) datasetItem {
-	return datasetItem{i.ID, i.Version, shown(i.Input), shown(i.Expected), json.RawMessage(i.Meta), i.FromTrace, i.FromSpan, i.AddedAt, i.Group}
+	return datasetItem{i.ID, i.Version, shown(i.Input), shown(i.Expected), json.RawMessage(i.Meta), &i.FromTrace, &i.FromSpan, i.AddedAt, i.Group, i.Person, nil}
 }
 
 func datasetFault(err error) error { return fault(err, "datasets") }
@@ -312,9 +318,66 @@ func (h *Handlers) listItems(w http.ResponseWriter, r *http.Request) error {
 		}
 		out[i] = showDatasetItem(v)
 	}
+	if err := h.origins(r.Context(), d.ID, items, out); err != nil {
+		return err
+	}
+	if !holds(r, readContent) {
+		for i := range out {
+			out[i].FromTrace, out[i].FromSpan = nil, nil
+		}
+	}
 	h.Record.Open(r.Context(), credential.From(r.Context()), from(items)...)
 	w.Header().Set("Cache-Control", "private, no-store")
 	return httpx.JSON(w, http.StatusOK, map[string]any{"items": out, "version": version, "next_cursor": cursorAfter(more, func() string { return items[len(items)-1].ID })})
+}
+
+// origins fills in of each item whose it is and whether it came from outside. Both are said of an item that was made from a trace
+// only while the trace is stored.
+func (h *Handlers) origins(ctx context.Context, dataset string, items []chq.Item, out []datasetItem) error {
+	no, traces, calls := false, []string{}, [][2]string{}
+	for i, v := range items {
+		if v.FromTrace == "" {
+			out[i].Outside = &no
+			continue
+		}
+		traces, calls = append(traces, v.FromTrace), append(calls, [2]string{v.FromTrace, v.FromSpan})
+	}
+	if len(traces) == 0 {
+		return nil
+	}
+	who, err := h.Traces.WhoOf(ctx, traces)
+	if err != nil {
+		return err
+	}
+	tagged := map[[2]string]bool{}
+	if tag := h.OutsideTag(); tag != "" {
+		if tagged, err = h.Traces.Tagged(ctx, calls, tag); err != nil {
+			return err
+		}
+	}
+	secret, err := h.Datasets.Secret(ctx, dataset)
+	if err != nil {
+		return datasetFault(err)
+	}
+	for i, v := range items {
+		if v.FromTrace == "" {
+			continue
+		}
+		if user := who[v.FromTrace].User; user != "" {
+			out[i].Person = personOf(secret, user)
+		}
+		if outside, known := tagged[[2]string{v.FromTrace, v.FromSpan}]; known {
+			out[i].Outside = &outside
+		}
+	}
+	return nil
+}
+
+// personOf stands for a person in one dataset.
+func personOf(secret []byte, person string) string {
+	m := hmac.New(sha256.New, secret)
+	m.Write([]byte(person))
+	return hex.EncodeToString(m.Sum(nil)[:16])
 }
 
 // picked reads the parameters of and take, which come together.
@@ -405,6 +468,7 @@ func (h *Handlers) addItems(w http.ResponseWriter, r *http.Request) error {
 			Expected json.RawMessage `json:"expected"`
 			Meta     json.RawMessage `json:"meta"`
 			Group    *string         `json:"group"`
+			Person   *string         `json:"person"`
 		} `json:"items"`
 	}
 	if err := httpx.Decode(r, &in, mostItemBytes); err != nil {
@@ -414,6 +478,7 @@ func (h *Handlers) addItems(w http.ResponseWriter, r *http.Request) error {
 		return httpx.Invalid("items")
 	}
 	items, added := make([]chq.Item, len(in.Items)), make([]string, len(in.Items))
+	var secret []byte
 	for i, v := range in.Items {
 		wrong := func(field string) error {
 			return errs.New("invalid_request", map[string]any{"index": i, "field": field})
@@ -436,6 +501,17 @@ func (h *Handlers) addItems(w http.ResponseWriter, r *http.Request) error {
 			return wrong("group")
 		}
 		item.Group = groupOf(d.ID, v.Group, item.Input)
+		if v.Person != nil {
+			if !okName(*v.Person, mostPerson) {
+				return wrong("person")
+			}
+			if secret == nil {
+				if secret, err = h.Datasets.Secret(r.Context(), d.ID); err != nil {
+					return datasetFault(err)
+				}
+			}
+			item.Person = personOf(secret, *v.Person)
+		}
 		items[i] = item
 	}
 	spans, err := h.Write(r.Context())

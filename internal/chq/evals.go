@@ -199,6 +199,8 @@ type Item struct {
 	AddedAt               time.Time
 	// Group is domain.Group, and empty in a row from before the groups until FillGroups has been there.
 	Group string
+	// Person is a hash of whom somebody gave with the item, or empty.
+	Person string
 }
 
 // Pick selects items by the part of their group: those in In, and those not in Out. The zero value takes all. An item
@@ -264,11 +266,11 @@ func (r *Reader) Items(ctx context.Context, dataset string, version int64, pick 
 		return items, false, err
 	}
 	a = nil
-	q = "SELECT item, added, input, expected, meta, from_trace, from_span, added_at, item_group FROM {saga}.dataset_item FINAL WHERE " + r.inVersion(&a, dataset, version) +
+	q = "SELECT item, added, input, expected, meta, from_trace, from_span, added_at, item_group, person FROM {saga}.dataset_item FINAL WHERE " + r.inVersion(&a, dataset, version) +
 		" AND item IN " + a.list(fit) + " ORDER BY item"
 	err = r.each(ctx, q, a, func(rows driver.Rows) error {
 		var i Item
-		err := rows.Scan(&i.ID, &i.Version, &i.Input, &i.Expected, &i.Meta, &i.FromTrace, &i.FromSpan, &i.AddedAt, &i.Group)
+		err := rows.Scan(&i.ID, &i.Version, &i.Input, &i.Expected, &i.Meta, &i.FromTrace, &i.FromSpan, &i.AddedAt, &i.Group, &i.Person)
 		items = append(items, i)
 		return err
 	})
@@ -332,13 +334,36 @@ func (r *Reader) FromTraces(ctx context.Context, dataset string, items []string)
 	return out, err
 }
 
-var itemInto = []string{"tenant", "dataset", "item", "version", "input", "expected", "meta", "from_trace", "from_span", "added_at", "removed_at", "added", "item_group"}
+var itemInto = []string{"tenant", "dataset", "item", "version", "input", "expected", "meta", "from_trace", "from_span", "added_at", "removed_at", "added", "item_group", "person"}
+
+// Tagged tells of each of these calls, a trace and a span, that is stored whether it carries a tag.
+func (r *Reader) Tagged(ctx context.Context, calls [][2]string, tag string) (map[[2]string]bool, error) {
+	out := map[[2]string]bool{}
+	if len(calls) == 0 {
+		return out, nil
+	}
+	traces, spans := make([]string, len(calls)), make([]string, len(calls))
+	for i, c := range calls {
+		traces[i], spans[i] = c[0], c[1]
+	}
+	var a args
+	q := "SELECT trace, span, mapContains(tags, " + a.text(tag) + ") FROM {saga}.span FINAL WHERE tenant = " + a.text(r.Tenant) + " AND trace IN " + a.list(traces) +
+		" AND span IN " + a.list(spans)
+	err := r.each(ctx, q, a, func(rows driver.Rows) error {
+		var at [2]string
+		var has bool
+		err := rows.Scan(&at[0], &at[1], &has)
+		out[at] = has
+		return err
+	})
+	return out, err
+}
 
 // AddItems writes new items of a dataset, all with this version.
 func (s Spans) AddItems(ctx context.Context, tenant, dataset string, version int64, items []Item) error {
 	rows := make([][]any, len(items))
 	for i, v := range items {
-		rows[i] = []any{tenant, dataset, v.ID, uint32(version), v.Input, v.Expected, v.Meta, v.FromTrace, v.FromSpan, v.AddedAt, nil, uint32(version), v.Group}
+		rows[i] = []any{tenant, dataset, v.ID, uint32(version), v.Input, v.Expected, v.Meta, v.FromTrace, v.FromSpan, v.AddedAt, nil, uint32(version), v.Group, v.Person}
 	}
 	return s.Conn.InsertInto(ctx, s.table("dataset_item"), itemInto, rows)
 }
@@ -346,7 +371,7 @@ func (s Spans) AddItems(ctx context.Context, tenant, dataset string, version int
 // RemoveItem writes an item again as one that this version took away. The versions before it still have it.
 func (s Spans) RemoveItem(ctx context.Context, tenant, dataset, item string, version int64, now time.Time) error {
 	return s.exec(ctx, "INSERT INTO {saga}.dataset_item ("+strings.Join(itemInto, ", ")+") SELECT tenant, dataset, item, toUInt32(?), input, expected, meta,"+
-		" from_trace, from_span, added_at, fromUnixTimestamp64Milli(?), added, item_group FROM {saga}.dataset_item FINAL"+
+		" from_trace, from_span, added_at, fromUnixTimestamp64Milli(?), added, item_group, person FROM {saga}.dataset_item FINAL"+
 		" WHERE tenant = ? AND dataset = ? AND item = ? AND removed_at IS NULL AND version < ?", version, now.UnixMilli(), tenant, dataset, item, version)
 }
 
@@ -366,7 +391,7 @@ func (s Spans) AddSpans(ctx context.Context, tenant, dataset string, version int
 	}
 	q := "INSERT INTO {saga}.dataset_item (" + strings.Join(itemInto, ", ") + ") SELECT c.tenant, " + set + ", c.id, toUInt32(" + v + "), c.input, c.output, '{}', c.trace, c.span, " +
 		a.instant(now) + ", NULL, toUInt32(" + v + "), if(w.trace = '', '', lower(hex(substring(SHA256(concat(" + set +
-		", '\\n', if(w.s != '', 'session', 'trace'), '\\n', w.u, '\\n', if(w.s != '', w.s, c.trace), '\\n')), 1, 16))))" +
+		", '\\n', if(w.s != '', 'session', 'trace'), '\\n', w.u, '\\n', if(w.s != '', w.s, c.trace), '\\n')), 1, 16)))), ''" +
 		" FROM (SELECT tenant, trace, span, input, output, concat('dsi_', leftPad(lower(hex(cityHash64(trace, span))), 26, '0')) AS id" +
 		" FROM {saga}.span FINAL WHERE " + calls() +
 		" AND id NOT IN (SELECT item FROM {saga}.dataset_item FINAL WHERE tenant = " + a.text(tenant) + " AND dataset = " + set +

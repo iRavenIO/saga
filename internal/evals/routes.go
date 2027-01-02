@@ -36,6 +36,8 @@ const (
 	run         = "saga.experiments.run"
 	readTraces  = "saga.traces.read"
 	readContent = "saga.content.read"
+	// readRows opens the items of a dataset and the rows of an experiment, and no trace.
+	readRows    = "saga.evals.content"
 	writeScores = "saga.scores.write"
 	export      = "saga.export"
 
@@ -74,6 +76,8 @@ type Handlers struct {
 	Huginn *Huginn
 	// On tells whether Huginn is part of the installation. Without it judges and experiments are off.
 	On func(ctx context.Context) (bool, error)
+	// OutsideTag gives saga.evals.outside_tag.
+	OutsideTag func() string
 	// Parallel gives saga.evals.parallel.
 	Parallel func() int
 	// RowWait is the first wait before a row of an experiment is sent again, and a second when it is 0.
@@ -120,7 +124,7 @@ func (h *Handlers) Register(rt *authz.Router) {
 	rt.Handle("POST /saga/v1/datasets", h.createDataset, running, httpx.Idempotent())
 	rt.Handle("PATCH /saga/v1/datasets/{id}", h.changeDataset, need(write))
 	rt.Handle("DELETE /saga/v1/datasets/{id}", h.deleteDataset, need(write))
-	rt.Handle("GET /saga/v1/datasets/{id}/items", h.listItems, need(readContent))
+	rt.Handle("GET /saga/v1/datasets/{id}/items", h.listItems, authz.Rule{Permission: readContent, Or: readRows})
 	rt.Handle("POST /saga/v1/datasets/{id}/items", h.addItems, running, httpx.Body(mostItemBytes), httpx.Idempotent())
 	rt.Handle("DELETE /saga/v1/datasets/{id}/items/{item}", h.removeItem, need(write))
 	rt.Handle("POST /saga/v1/datasets/{id}/items/from-traces", h.addSpans, need(write), httpx.Idempotent())
@@ -136,7 +140,7 @@ func (h *Handlers) Register(rt *authz.Router) {
 
 	rt.Handle("GET /saga/v1/experiments", h.withHuginn(h.listExperiments), need(read))
 	rt.Handle("GET /saga/v1/experiments/compare", h.withHuginn(h.compareExperiments), need(read))
-	rt.Handle("GET /saga/v1/experiments/{id}", h.withHuginn(h.getExperiment), need(read))
+	rt.Handle("GET /saga/v1/experiments/{id}", h.withHuginn(h.getExperiment), authz.Rule{Permission: read, Or: readRows})
 	rt.Handle("POST /saga/v1/experiments", h.withHuginn(h.createExperiment), running, httpx.Idempotent())
 	rt.Handle("POST /saga/v1/experiments/{id}/stop", h.withHuginn(h.stopExperiment), running)
 	rt.Handle("POST /saga/v1/experiments/{id}/continue", h.withHuginn(h.continueExperiment), running)

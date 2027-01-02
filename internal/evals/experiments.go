@@ -81,7 +81,7 @@ type experiment struct {
 
 type experimentRow struct {
 	Item    string      `json:"item"`
-	Trace   string      `json:"trace"`
+	Trace   *string     `json:"trace,omitempty"`
 	Output  *string     `json:"output,omitempty"`
 	Ms      uint32      `json:"ms"`
 	Credits uint64      `json:"credits"`
@@ -170,9 +170,10 @@ func (h *Handlers) getExperiment(w http.ResponseWriter, r *http.Request) error {
 		w.Header().Set("Cache-Control", "private, no-store")
 		return httpx.JSON(w, http.StatusOK, showTo(r, e))
 	}
-	// The rows are the traces of its calls.
-	if err := also(r, readTraces); err != nil {
-		return err
+	// The rows are the traces of its calls. Who may read rows alone gets no trace with them.
+	inTraces, inRows := holds(r, readTraces), holds(r, readRows)
+	if !inTraces && !inRows {
+		return errs.New("forbidden")
 	}
 	page, err := httpx.ReadPage(r)
 	if err != nil {
@@ -182,7 +183,7 @@ func (h *Handlers) getExperiment(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	content := holds(r, readContent)
+	content := inRows || holds(r, readContent)
 	rows, err := h.Traces.Rows(r.Context(), e.ID, after, page.Limit+1, content)
 	if err != nil {
 		return err
@@ -215,17 +216,24 @@ func (h *Handlers) getExperiment(w http.ResponseWriter, r *http.Request) error {
 	}
 	out := make([]experimentRow, len(rows))
 	for i, v := range rows {
-		out[i] = experimentRow{Item: v.Item, Trace: v.Trace, Ms: v.Ms, Credits: v.Credits, Error: v.Error, Scores: append([]chq.Value{}, scores[v.Trace]...), At: v.At}
+		out[i] = experimentRow{Item: v.Item, Ms: v.Ms, Credits: v.Credits, Error: v.Error, Scores: append([]chq.Value{}, scores[v.Trace]...), At: v.At}
 		if content {
 			out[i].Output = &v.Output
 		}
+		if inTraces {
+			out[i].Trace = &v.Trace
+		}
+	}
+	shown := showTo(r, e)
+	if !inTraces {
+		shown.MadeBy = ""
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	return httpx.JSON(w, http.StatusOK, struct {
 		experiment
 		Rows []experimentRow `json:"rows"`
 		Next *string         `json:"next_cursor"`
-	}{showTo(r, e), out, cursorAfter(more, func() string { return rows[len(rows)-1].Item })})
+	}{shown, out, cursorAfter(more, func() string { return rows[len(rows)-1].Item })})
 }
 
 func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) error {

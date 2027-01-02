@@ -12,6 +12,7 @@ The tables of Saga. The `.sql` files are built into the program by `settings.go`
 | `0007_request_key.sql` | `saga_request_key`: the Idempotency-Keys, with the text of `odin/pkg/once`; `saga_dataset_write`: the version that a write of items took |
 | `0008_experiment_skipped.sql` | `saga_experiment.skipped`: the items that an experiment with a system text left out |
 | `0009_parts.sql` | the held-out part of a dataset, the parts that experiments saw, and what an experiment takes |
+| `0010_dataset_secret.sql` | the key of the hash that stands for a person in a dataset |
 | [`clickhouse/`](clickhouse/README.md) | the tables of the trace store |
 
 ## Use
