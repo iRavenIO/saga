@@ -514,7 +514,7 @@ func TestViews_OwnAndShared(t *testing.T) {
 	status, body = r.get(t, ada, "/saga/v1/views/"+shared)
 	require.Equal(t, http.StatusOK, status, body)
 	// The store itself removes only its maker's.
-	views := &store.Views{DB: r.s.db, Tenant: r.s.stack.Tenant}
+	views := &store.Views{DB: r.s.db, Tenant: r.s.stack.Tenant, Clock: clock.System{}}
 	require.NoError(t, views.Delete(t.Context(), "usr_other", private))
 	status, _ = r.get(t, ada, "/saga/v1/views/"+private)
 	require.Equal(t, http.StatusOK, status)
