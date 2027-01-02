@@ -513,6 +513,10 @@ func TestScores_FitConfig(t *testing.T) {
 
 	status, _ := s.post(key, scoresPath, obj{"scores": []obj{}})
 	require.Equal(t, 400, status)
+	for _, source := range []string{"check", "judge"} {
+		status, _ = s.post(key, scoresPath, obj{"scores": []obj{{"trace": "t", "name": "n", "value": 1, "source": source}}})
+		require.Equal(t, 400, status, "no caller says where a score comes from")
+	}
 	status, _ = s.post(key, scoresPath, obj{"scores": slices.Repeat([]obj{{"trace": "t", "name": "n", "value": 1}}, 51)})
 	require.Equal(t, 400, status)
 }

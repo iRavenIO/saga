@@ -25,6 +25,7 @@ import (
 
 const (
 	mostExperimentJudges = 10
+	mostChecks           = 10
 	mostCompared         = 5
 	mostDiffering        = 500
 	mostSystem           = 64 << 10
@@ -66,6 +67,7 @@ type experiment struct {
 	Target         target             `json:"target"`
 	Settings       store.CallSettings `json:"settings"`
 	Judges         []string           `json:"judges"`
+	Checks         []store.Check      `json:"checks"`
 	State          string             `json:"state"`
 	Reason         string             `json:"reason"`
 	Total          int64              `json:"total"`
@@ -98,7 +100,7 @@ func showExperiment(e store.Experiment) experiment {
 	if e.Skipped > 0 {
 		left = &skipped{e.Skipped, longerChat}
 	}
-	return experiment{e.ID, e.Name, e.Dataset, e.DatasetVersion, t, e.Settings, append([]string{}, e.Judges...), e.State, e.Reason, e.Total, e.Done, e.Failed, left,
+	return experiment{e.ID, e.Name, e.Dataset, e.DatasetVersion, t, e.Settings, append([]string{}, e.Judges...), append([]store.Check{}, e.Checks...), e.State, e.Reason, e.Total, e.Done, e.Failed, left,
 		e.Parts, e.HeldOut, e.LeftOut, e.MadeBy, time.UnixMilli(e.CreatedAt).UTC()}
 }
 
@@ -250,6 +252,7 @@ func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) erro
 		Target   target             `json:"target"`
 		Settings store.CallSettings `json:"settings"`
 		Judges   []string           `json:"judges"`
+		Checks   []store.Check      `json:"checks"`
 		Parts    *domain.Parts      `json:"parts"`
 	}
 	if err := decode(r, &in); err != nil {
@@ -276,6 +279,8 @@ func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) erro
 		return httpx.Invalid("parts")
 	case len(in.Judges) > mostExperimentJudges:
 		return httpx.Invalid("judges")
+	case len(in.Checks) > mostChecks:
+		return httpx.Invalid("checks")
 	}
 	for i, id := range in.Judges {
 		if !ids.Valid(id, "jdg") || slices.Contains(in.Judges[:i], id) {
@@ -285,6 +290,18 @@ func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) erro
 			return httpx.Invalid("judges")
 		} else if err != nil {
 			return fault(err, "")
+		}
+	}
+	for i, c := range in.Checks {
+		if c.Kind != store.HoldsExpected || !ids.Valid(c.Config, "scc") || slices.Contains(in.Checks[:i], c) {
+			return httpx.Invalid("checks")
+		}
+		config, err := h.Configs.Get(r.Context(), c.Config)
+		if err != nil && !errors.Is(err, store.ErrNone) {
+			return fault(err, "")
+		}
+		if err != nil || config.Type != domain.ScoreBoolean {
+			return httpx.Invalid("checks")
 		}
 	}
 	if t.Prompt != nil {
@@ -314,7 +331,7 @@ func (h *Handlers) createExperiment(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return fault(err, "")
 	}
-	e, err := h.takes(r.Context(), d, store.Experiment{Name: in.Name, Dataset: in.Dataset, Target: made, Settings: s, Judges: in.Judges, Parts: in.Parts, MadeBy: maker(r)})
+	e, err := h.takes(r.Context(), d, store.Experiment{Name: in.Name, Dataset: in.Dataset, Target: made, Settings: s, Judges: in.Judges, Checks: in.Checks, Parts: in.Parts, MadeBy: maker(r)})
 	if err != nil {
 		return err
 	}

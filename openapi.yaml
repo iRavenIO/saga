@@ -1348,14 +1348,14 @@ paths:
         of the second. At most 500 items that differ. With before, after, score and better the answer also has a result: whether
         the difference can be chance, by an exact test on the cases, in a word and in sentences. A case is a group of items. All
         experiments must be finished and differ in their target alone, else 400 not_comparable with the field. Only scores
-        that a judge of the experiments gave count. A case where one side gave no answer counts as the worst score for that side.
+        that a judge or a check of the experiments gave count. A case where one side gave no answer counts as the worst score for that side.
       parameters:
         - { name: ids, in: query, required: false, schema: { type: string } }
         - { name: before, in: query, required: false, schema: { type: string } }
         - { name: after, in: query, required: false, schema: { type: string } }
         - { name: score, in: query, required: false, schema: { type: string }, description: the id of the score config that counts }
         - { name: better, in: query, required: false, schema: { type: string, enum: [higher, lower] }, description: which side of the score is good; required with score }
-        - { name: by, in: query, required: false, schema: { type: string }, description: the judge whose scores count; required when more than one gives the config }
+        - { name: by, in: query, required: false, schema: { type: string }, description: "the judge whose scores count, or the kind of a check; required when more than one gives the config" }
       responses:
         "200":
           description: the answer
@@ -2590,9 +2590,21 @@ components:
       properties:
         temperature: { type: number }
         max_tokens: { type: integer }
+    Check:
+      type: object
+      required: [config, kind]
+      additionalProperties: false
+      properties:
+        config: { type: string, description: the id of a score config of the type boolean }
+        kind:
+          type: string
+          enum: [holds_expected]
+          description: >-
+            Whether the answer holds the expected text of the item, whatever the case and the white space. It asks no model. An
+            item without an expected text gets no score.
     Experiment:
       type: object
-      required: [id, name, dataset, dataset_version, target, settings, judges, state, reason, total, done, failed, held_out, left_out, made_by, created_at]
+      required: [id, name, dataset, dataset_version, target, settings, judges, checks, state, reason, total, done, failed, held_out, left_out, made_by, created_at]
       additionalProperties: false
       properties:
         id: { type: string }
@@ -2602,6 +2614,7 @@ components:
         target: { $ref: "#/components/schemas/Target" }
         settings: { $ref: "#/components/schemas/CallSettings" }
         judges: { type: array, items: { type: string } }
+        checks: { type: array, items: { $ref: "#/components/schemas/Check" } }
         state: { type: string, enum: [queued, running, stopped, finished, failed] }
         reason: { type: string, enum: ["", evals_key_missing, part_missing, row_not_written], description: why it failed }
         total: { type: integer, description: the items to run; one that is left out stops counting when the run comes to it }
@@ -2645,6 +2658,7 @@ components:
         target: { $ref: "#/components/schemas/Target" }
         settings: { $ref: "#/components/schemas/CallSettings" }
         judges: { type: array, items: { type: string } }
+        checks: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/Check" } }
         parts: { $ref: "#/components/schemas/Parts" }
     ExperimentSide:
       type: object

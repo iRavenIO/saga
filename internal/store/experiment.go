@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/iRavenIO/odin/pkg/clock"
 	"github.com/iRavenIO/odin/pkg/ids"
@@ -43,8 +44,8 @@ type storedTarget struct {
 	Whole *Target `json:"whole,omitempty"`
 }
 
-func targetToStore(t Target, parts bool) string {
-	if t.System == "" && !parts {
+func targetToStore(t Target, more bool) string {
+	if t.System == "" && !more {
 		return asText(t)
 	}
 	return asText(storedTarget{Target: Target{Prompt: &TargetPrompt{}}, Whole: &t})
@@ -71,6 +72,15 @@ type CallSettings struct {
 	MaxTokens   *int64   `json:"max_tokens,omitempty"`
 }
 
+// HoldsExpected is the kind of a check that says whether the answer holds the expected text.
+const HoldsExpected = "holds_expected"
+
+// Check is a score that plain code gives each answer of an experiment.
+type Check struct {
+	Config string `json:"config"`
+	Kind   string `json:"kind"`
+}
+
 // Experiment is a row of saga_experiment. Failed counts rows with an error, and Done all rows. Skipped counts the items
 // that were left out, and Total does not count them once they are found.
 type Experiment struct {
@@ -79,6 +89,7 @@ type Experiment struct {
 	Target              Target
 	Settings            CallSettings
 	Judges              []string
+	Checks              []Check
 	State               string
 	Total, Done, Failed int64
 	Skipped             int64
@@ -104,7 +115,7 @@ type Experiments struct {
 const withoutText = "json_remove(target, '$.whole.system')"
 
 func (s *Experiments) read(ctx context.Context, target, tail string, args ...any) ([]Experiment, error) {
-	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, name, dataset, dataset_version, " + target + ", settings, judges, state, total, done, failed, skipped, made_by, created_at, reason, parts, leaves, left_out, held_out" +
+	rows, err := s.DB.Query(ctx, rq.Weak, rq.Stmt{SQL: "SELECT id, name, dataset, dataset_version, " + target + ", settings, judges, state, total, done, failed, skipped, made_by, created_at, reason, parts, leaves, left_out, held_out, checks" +
 		" FROM saga_experiment WHERE tenant_id = ?" + tail, Args: append([]any{s.Tenant}, args...)})
 	if err != nil {
 		return nil, err
@@ -112,15 +123,15 @@ func (s *Experiments) read(ctx context.Context, target, tail string, args ...any
 	out := []Experiment{}
 	for rows.Next() {
 		var e Experiment
-		var called, settings, judges, parts, leaves string
+		var called, settings, judges, parts, leaves, checks string
 		if err := rows.Scan(&e.ID, &e.Name, &e.Dataset, &e.DatasetVersion, &called, &settings, &judges, &e.State, &e.Total, &e.Done, &e.Failed, &e.Skipped,
-			&e.MadeBy, &e.CreatedAt, &e.Reason, &parts, &leaves, &e.LeftOut, &e.HeldOut); err != nil {
+			&e.MadeBy, &e.CreatedAt, &e.Reason, &parts, &leaves, &e.LeftOut, &e.HeldOut, &checks); err != nil {
 			return nil, err
 		}
 		var wrongParts, wrongLeaves error
 		e.Parts, wrongParts = domain.ReadParts(parts)
 		e.Leaves, wrongLeaves = domain.ReadParts(leaves)
-		if errors.Join(readTarget(called, &e.Target), json.Unmarshal([]byte(settings), &e.Settings), json.Unmarshal([]byte(judges), &e.Judges), wrongParts, wrongLeaves) != nil {
+		if errors.Join(readTarget(called, &e.Target), json.Unmarshal([]byte(settings), &e.Settings), json.Unmarshal([]byte(judges), &e.Judges), json.Unmarshal([]byte(checks), &e.Checks), wrongParts, wrongLeaves) != nil {
 			return nil, errors.New("store: an experiment cannot be read")
 		}
 		out = append(out, e)
@@ -162,9 +173,9 @@ func (s *Experiments) Get(ctx context.Context, id string) (Experiment, error) {
 func (s *Experiments) Create(ctx context.Context, e Experiment, held *domain.Parts) (Experiment, error) {
 	parts, leaves := partsText(e.Parts), partsText(e.Leaves)
 	id, now := ids.New("exp"), s.Clock.Now().UnixMilli()
-	if err := makesRow(ctx, s.DB, "saga_experiment", id, rq.Stmt{SQL: "INSERT INTO saga_experiment (id, name, dataset, dataset_version, target, settings, judges, state, total, parts, leaves, left_out, held_out, made_by, tenant_id, created_at, updated_at)" +
-		" SELECT ?, ?, id, item_version, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ? FROM saga_dataset WHERE tenant_id = ? AND id = ? AND item_version = ? AND held_out = ? ON CONFLICT DO NOTHING",
-		Args: []any{id, e.Name, targetToStore(e.Target, parts != "" || leaves != ""), asText(e.Settings), words(e.Judges), e.Total, parts, leaves, e.LeftOut, e.HeldOut,
+	if err := makesRow(ctx, s.DB, "saga_experiment", id, rq.Stmt{SQL: "INSERT INTO saga_experiment (id, name, dataset, dataset_version, target, settings, judges, state, total, parts, leaves, left_out, held_out, checks, made_by, tenant_id, created_at, updated_at)" +
+		" SELECT ?, ?, id, item_version, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM saga_dataset WHERE tenant_id = ? AND id = ? AND item_version = ? AND held_out = ? ON CONFLICT DO NOTHING",
+		Args: []any{id, e.Name, targetToStore(e.Target, parts != "" || leaves != "" || len(e.Checks) > 0), asText(e.Settings), words(e.Judges), e.Total, parts, leaves, e.LeftOut, e.HeldOut, asText(slices.Concat([]Check{}, e.Checks)),
 			e.MadeBy, s.Tenant, now, now, s.Tenant, e.Dataset, e.DatasetVersion, partsText(held)}}); err != nil {
 		return Experiment{}, err
 	}
