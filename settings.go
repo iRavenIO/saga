@@ -5,6 +5,7 @@ import (
 	"embed"
 
 	"github.com/iRavenIO/odin/pkg/settings"
+	"github.com/iRavenIO/vor/tell"
 )
 
 // Migrations is here because an embedded folder must lie below the file that embeds it.
@@ -39,6 +40,8 @@ func Settings() *settings.Set {
 		number("saga.share.hours", 24, 1, 168),
 		{Name: "saga.evals.key", Type: "secret", WriteRole: "admin"},
 		number("saga.evals.parallel", 4, 1, 64),
+		// How many records may wait for the ledger before an act that needs one is refused.
+		number("saga.ledger.waiting", tell.Most, 1000, 1_000_000),
 		{Name: "saga.grafana.enabled", Type: "bool", Default: false, WriteRole: "admin"},
 		{Name: GrafanaPassword, Type: "secret", WriteRole: "owner"},
 	}).

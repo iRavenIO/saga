@@ -20,6 +20,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/errs"
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
+	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/saga/internal/domain"
 	"github.com/iRavenIO/saga/internal/store"
 )
@@ -165,6 +166,13 @@ func (h *Handlers) getJudge(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handlers) createJudge(w http.ResponseWriter, r *http.Request) error {
+	if id, ok := once.Found(r.Context()); ok {
+		v, err := h.Judges.Get(r.Context(), id)
+		if err != nil {
+			return judgeFault(err)
+		}
+		return httpx.JSON(w, http.StatusCreated, showJudge(v))
+	}
 	var in judgeFields
 	if err := decode(r, &in); err != nil {
 		return err
@@ -173,9 +181,13 @@ func (h *Handlers) createJudge(w http.ResponseWriter, r *http.Request) error {
 	if err := h.apply(r.Context(), in, &j); err != nil {
 		return err
 	}
-	j, err := h.Judges.Create(r.Context(), j)
+	j.ID = ids.New("jdg")
+	err := h.Ledger.JudgeChanged(r.Context(), j.ID, "made", func() (version int64, err error) {
+		j, err = h.Judges.Create(r.Context(), j)
+		return j.Version, judgeFault(err)
+	})
 	if err != nil {
-		return judgeFault(err)
+		return err
 	}
 	return httpx.JSON(w, http.StatusCreated, showJudge(j))
 }
@@ -192,9 +204,16 @@ func (h *Handlers) changeJudge(w http.ResponseWriter, r *http.Request) error {
 	if in.Version == nil {
 		return httpx.Invalid("version")
 	}
-	j, err := h.Judges.Change(r.Context(), id, *in.Version, func(j *store.Judge) error { return h.apply(r.Context(), in.judgeFields, j) })
+	j, err := h.Judges.Get(r.Context(), id)
 	if err != nil {
 		return judgeFault(err)
+	}
+	err = h.Ledger.JudgeChanged(r.Context(), id, "changed", func() (version int64, err error) {
+		j, err = h.Judges.Change(r.Context(), id, *in.Version, func(j *store.Judge) error { return h.apply(r.Context(), in.judgeFields, j) })
+		return j.Version, judgeFault(err)
+	})
+	if err != nil {
+		return err
 	}
 	return httpx.JSON(w, http.StatusOK, showJudge(j))
 }
@@ -204,8 +223,12 @@ func (h *Handlers) deleteJudge(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := h.Judges.Delete(r.Context(), id); err != nil {
+	if _, err := h.Judges.Get(r.Context(), id); err != nil {
 		return judgeFault(err)
+	}
+	err = h.Ledger.JudgeChanged(r.Context(), id, "removed", func() (int64, error) { return 0, judgeFault(h.Judges.Delete(r.Context(), id)) })
+	if err != nil {
+		return err
 	}
 	return httpx.NoContent(w)
 }

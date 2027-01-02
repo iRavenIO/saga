@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -86,9 +87,9 @@ func (s *Judges) config(ctx context.Context, id string) error {
 
 // Create writes a new judge. It looks at what is written from now on.
 func (s *Judges) Create(ctx context.Context, j Judge) (Judge, error) {
-	j.ID = ids.New("jdg")
+	j.ID = cmp.Or(j.ID, ids.New("jdg")) // a caller that has to name it before chooses it
 	now := s.Clock.Now().UnixMilli()
-	if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO saga_judge (id, name, model_name, instruction, config, filter, sample_percent, enabled, position, tenant_id, created_at, updated_at)" +
+	if err := makesRow(ctx, s.DB, "saga_judge", j.ID, rq.Stmt{SQL: "INSERT INTO saga_judge (id, name, model_name, instruction, config, filter, sample_percent, enabled, position, tenant_id, created_at, updated_at)" +
 		" SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE " + configsThere + " AND (SELECT count(*) FROM saga_judge WHERE tenant_id = ?) < ? ON CONFLICT DO NOTHING",
 		Args: []any{j.ID, j.Name, j.ModelName, j.Instruction, j.Config, asText(j.Filter), j.Sample, j.Enabled, now, s.Tenant, now, now,
 			s.Tenant, words([]string{j.Config}), 1, s.Tenant, MostJudges}}); err != nil {
@@ -135,6 +136,9 @@ func (s *Judges) Change(ctx context.Context, id string, version int64, edit func
 // Delete removes a judge. Its scores stay.
 func (s *Judges) Delete(ctx context.Context, id string) error {
 	if _, err := s.Get(ctx, id); err != nil {
+		return err
+	}
+	if err := forget(ctx, s.DB, s.Clock, id); err != nil {
 		return err
 	}
 	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "DELETE FROM saga_judge WHERE tenant_id = ? AND id = ?", Args: []any{s.Tenant, id}})

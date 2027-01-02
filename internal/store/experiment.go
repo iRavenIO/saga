@@ -162,7 +162,7 @@ func (s *Experiments) Get(ctx context.Context, id string) (Experiment, error) {
 func (s *Experiments) Create(ctx context.Context, e Experiment, held *domain.Parts) (Experiment, error) {
 	parts, leaves := partsText(e.Parts), partsText(e.Leaves)
 	id, now := ids.New("exp"), s.Clock.Now().UnixMilli()
-	if err := makes(ctx, s.DB, id, rq.Stmt{SQL: "INSERT INTO saga_experiment (id, name, dataset, dataset_version, target, settings, judges, state, total, parts, leaves, left_out, held_out, made_by, tenant_id, created_at, updated_at)" +
+	if err := makesRow(ctx, s.DB, "saga_experiment", id, rq.Stmt{SQL: "INSERT INTO saga_experiment (id, name, dataset, dataset_version, target, settings, judges, state, total, parts, leaves, left_out, held_out, made_by, tenant_id, created_at, updated_at)" +
 		" SELECT ?, ?, id, item_version, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ? FROM saga_dataset WHERE tenant_id = ? AND id = ? AND item_version = ? AND held_out = ? ON CONFLICT DO NOTHING",
 		Args: []any{id, e.Name, targetToStore(e.Target, parts != "" || leaves != ""), asText(e.Settings), words(e.Judges), e.Total, parts, leaves, e.LeftOut, e.HeldOut,
 			e.MadeBy, s.Tenant, now, now, s.Tenant, e.Dataset, e.DatasetVersion, partsText(held)}}); err != nil {
@@ -203,6 +203,9 @@ func (s *Experiments) Count(ctx context.Context, id string, total, done, failed,
 // Delete removes an experiment. Its rows are in the trace store.
 func (s *Experiments) Delete(ctx context.Context, id string) error {
 	if _, err := s.Get(ctx, id); err != nil {
+		return err
+	}
+	if err := forget(ctx, s.DB, s.Clock, id); err != nil {
 		return err
 	}
 	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "DELETE FROM saga_experiment WHERE tenant_id = ? AND id = ?", Args: []any{s.Tenant, id}})

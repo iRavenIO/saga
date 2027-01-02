@@ -81,6 +81,27 @@ Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to `<address of Odin>/saga/v1/otlp/v1/t
 
 A user's score is answered with 202, which does not mean stored. One that is sent before its trace is stored is lost: send it again.
 
+## What goes into the ledger
+
+[Vör](https://github.com/iRavenIO/vor) keeps sealed records of who did what. Where it is installed, the service `evals` tells it, before and after the act, of each `judge.changed`. Where it is not, Saga keeps nothing in its place.
+
+| What | The record says |
+|---|---|
+| a judge was made, changed or removed | the judge, `made`, `changed` or `removed`, and its version |
+| a prompt got a new version | the prompt, `version`, and the number |
+| a label of a prompt points elsewhere, or is gone | the prompt, `label_set` or `label_removed`, and the version |
+
+- No record holds a name, an instruction or a text.
+- **What cannot be recorded first is not done**: `503 act_not_recorded`. While Vör is away the records wait on the disk, up to `saga.ledger.waiting` (100,000).
+- A first record without a second means that nobody knows how the act ended.
+
+Each copy of `evals` is a sender of its own and needs:
+
+1. a folder of its own that outlives it and that the user of the container can write: `ODIN_VOR_DIR`, or `/var/lib/odin/vor`;
+2. a key with the scope `vor.send` in a file: `ODIN_VOR_TOKEN_FILE`, or `/var/run/odin/vor.token`;
+3. `ODIN_VOR_URL`, when Vör is not reached at `ODIN_BASE_URL`;
+4. somebody who approves the sender `saga` in Vör.
+
 ## Not finished
 
 Each key has its own room. All keys that one maker made have together at most 120 MiB a minute, half of the room of all keys, so one maker cannot take everything and one busy application does not shut out the others. All keys together leave 80 of 320 MiB a minute to users.

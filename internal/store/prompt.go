@@ -69,7 +69,16 @@ func (s *Prompts) List(ctx context.Context) ([]Prompt, error) { return s.read(ct
 
 // Get gives the prompt of this name, or ErrNone.
 func (s *Prompts) Get(ctx context.Context, name string) (Prompt, error) {
-	list, err := s.read(ctx, " AND p.name = ?", name)
+	return s.first(ctx, " AND p.name = ?", name)
+}
+
+// ByID gives one prompt by its id, or ErrNone.
+func (s *Prompts) ByID(ctx context.Context, id string) (Prompt, error) {
+	return s.first(ctx, " AND p.id = ?", id)
+}
+
+func (s *Prompts) first(ctx context.Context, where, is string) (Prompt, error) {
+	list, err := s.read(ctx, where, is)
 	if err != nil {
 		return Prompt{}, err
 	}
@@ -82,7 +91,7 @@ func (s *Prompts) Get(ctx context.Context, name string) (Prompt, error) {
 // Create writes a new prompt, which has no version yet.
 func (s *Prompts) Create(ctx context.Context, name, kind string) (Prompt, error) {
 	id, now := ids.New("prm"), s.Clock.Now().UnixMilli()
-	if _, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO saga_prompt (id, name, kind, tenant_id, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?" +
+	if err := makesRow(ctx, s.DB, "saga_prompt", id, rq.Stmt{SQL: "INSERT INTO saga_prompt (id, name, kind, tenant_id, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?" +
 		" WHERE (SELECT count(*) FROM saga_prompt WHERE tenant_id = ?) < ? ON CONFLICT DO NOTHING",
 		Args: []any{id, name, kind, s.Tenant, now, now, s.Tenant, MostPrompts}}); err != nil {
 		return Prompt{}, err

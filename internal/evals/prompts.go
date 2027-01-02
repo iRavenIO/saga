@@ -81,6 +81,13 @@ func (h *Handlers) listPrompts(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handlers) createPrompt(w http.ResponseWriter, r *http.Request) error {
+	if id, ok := once.Found(r.Context()); ok {
+		v, err := h.Prompts.ByID(r.Context(), id)
+		if err != nil {
+			return promptFault(err)
+		}
+		return httpx.JSON(w, http.StatusCreated, showPrompt(v))
+	}
 	var in struct {
 		Name string `json:"name"`
 		Kind string `json:"kind"`
@@ -156,9 +163,13 @@ func (h *Handlers) addVersion(w http.ResponseWriter, r *http.Request) error {
 	if utf8.RuneCountInString(in.Note) > mostDescription {
 		return httpx.Invalid("note")
 	}
-	v, err := h.Prompts.AddVersion(r.Context(), p.ID, store.PromptVersion{Body: body, Variables: variables, Config: config, Note: in.Note, MadeBy: maker(r)})
+	v := store.PromptVersion{Body: body, Variables: variables, Config: config, Note: in.Note, MadeBy: maker(r)}
+	err = h.Ledger.PromptChanged(r.Context(), p.ID, "version", func() (version int64, err error) {
+		v, err = h.Prompts.AddVersion(r.Context(), p.ID, v)
+		return v.Version, promptFault(err)
+	})
 	if err != nil {
-		return promptFault(err)
+		return err
 	}
 	h.publishLabel(r.Context(), p, store.Latest)
 	return httpx.JSON(w, http.StatusCreated, showVersion(v))
@@ -188,8 +199,11 @@ func (h *Handlers) setLabel(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &in); err != nil {
 		return err
 	}
-	if err := h.Prompts.SetLabel(r.Context(), p.ID, label, in.Version); err != nil {
-		return promptFault(err)
+	err = h.Ledger.PromptChanged(r.Context(), p.ID, "label_set", func() (int64, error) {
+		return in.Version, promptFault(h.Prompts.SetLabel(r.Context(), p.ID, label, in.Version))
+	})
+	if err != nil {
+		return err
 	}
 	h.publishLabel(r.Context(), p, label)
 	if p, err = h.Prompts.Get(r.Context(), p.Name); err != nil {
@@ -207,8 +221,11 @@ func (h *Handlers) dropLabel(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := h.Prompts.DropLabel(r.Context(), p.ID, label); err != nil {
-		return promptFault(err)
+	err = h.Ledger.PromptChanged(r.Context(), p.ID, "label_removed", func() (int64, error) {
+		return 0, promptFault(h.Prompts.DropLabel(r.Context(), p.ID, label))
+	})
+	if err != nil {
+		return err
 	}
 	// An entry that stays, or that a reader writes just now, ends by itself.
 	_ = h.Cache.Del(r.Context(), domain.PromptKey(p.Name, label))

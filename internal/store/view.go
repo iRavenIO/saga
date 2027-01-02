@@ -80,7 +80,7 @@ func (s *Views) Get(ctx context.Context, person, id string) (View, error) {
 func (s *Views) Create(ctx context.Context, v View) (View, error) {
 	v.ID, v.CreatedAt = ids.New("viw"), s.Clock.Now().UnixMilli()
 	// The count is part of the insert, so that two requests at once cannot both take the last place.
-	err := makes(ctx, s.DB, v.ID, rq.Stmt{SQL: "INSERT INTO saga_view (id, name, owner, shared, page, filter, tenant_id," +
+	err := makesRow(ctx, s.DB, "saga_view", v.ID, rq.Stmt{SQL: "INSERT INTO saga_view (id, name, owner, shared, page, filter, tenant_id," +
 		" created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?" +
 		" WHERE (SELECT count(*) FROM saga_view WHERE tenant_id = ? AND owner = ?) < ? ON CONFLICT (id) DO NOTHING",
 		Args: []any{v.ID, v.Name, v.Owner, v.Shared, v.Page, v.Filter, s.Tenant, v.CreatedAt, v.CreatedAt,
@@ -98,6 +98,9 @@ func (s *Views) Create(ctx context.Context, v View) (View, error) {
 
 // Delete removes a view of this person. Another's view is not removed, whatever the caller knows of it.
 func (s *Views) Delete(ctx context.Context, person, id string) error {
+	if err := forget(ctx, s.DB, s.Clock, id); err != nil {
+		return err
+	}
 	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "DELETE FROM saga_view WHERE tenant_id = ? AND owner = ? AND id = ?",
 		Args: []any{s.Tenant, person, id}})
 	return err

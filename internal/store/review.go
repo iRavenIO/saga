@@ -139,7 +139,7 @@ func (s *Reviews) configs(ctx context.Context, list []string) error {
 func (s *Reviews) Create(ctx context.Context, q ReviewQueue) (ReviewQueue, error) {
 	q.ID = ids.New("rvq")
 	now := s.Clock.Now().UnixMilli()
-	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "INSERT INTO saga_review_queue (id, name, configs, filter, sample_percent, enabled, position, tenant_id, created_at, updated_at)" +
+	err := makesRow(ctx, s.DB, "saga_review_queue", q.ID, rq.Stmt{SQL: "INSERT INTO saga_review_queue (id, name, configs, filter, sample_percent, enabled, position, tenant_id, created_at, updated_at)" +
 		" SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE " + configsThere + " AND (SELECT count(*) FROM saga_review_queue WHERE tenant_id = ?) < ? ON CONFLICT DO NOTHING",
 		Args: []any{q.ID, q.Name, words(q.Configs), asText(q.Filter), q.Sample, q.Enabled, now, s.Tenant, now, now,
 			s.Tenant, words(q.Configs), len(q.Configs), s.Tenant, MostQueues}})
@@ -187,6 +187,9 @@ func (s *Reviews) Change(ctx context.Context, id string, version int64, edit fun
 // Delete removes a queue with its items. The scores that were given stay.
 func (s *Reviews) Delete(ctx context.Context, id string) error {
 	if _, err := s.Get(ctx, id); err != nil {
+		return err
+	}
+	if err := forget(ctx, s.DB, s.Clock, id); err != nil {
 		return err
 	}
 	_, err := s.DB.Exec(ctx, rq.Stmt{SQL: "DELETE FROM saga_review_item WHERE tenant_id = ? AND queue = ?", Args: []any{s.Tenant, id}},

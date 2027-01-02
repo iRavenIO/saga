@@ -13,6 +13,7 @@ import (
 	"github.com/iRavenIO/odin/pkg/httpx"
 	"github.com/iRavenIO/odin/pkg/ids"
 	"github.com/iRavenIO/odin/pkg/logx"
+	"github.com/iRavenIO/odin/pkg/once"
 	"github.com/iRavenIO/saga/internal/domain"
 	"github.com/iRavenIO/saga/internal/ingest"
 	"github.com/iRavenIO/saga/internal/store"
@@ -146,6 +147,13 @@ func (h *Handlers) getQueue(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (h *Handlers) createQueue(w http.ResponseWriter, r *http.Request) error {
+	if id, ok := once.Found(r.Context()); ok {
+		q, err := h.Reviews.Get(r.Context(), id)
+		if err != nil {
+			return queueFault(err)
+		}
+		return h.answerQueue(w, r, http.StatusCreated, q)
+	}
 	var in queueFields
 	if err := decode(r, &in); err != nil {
 		return err
